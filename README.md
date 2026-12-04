@@ -10,7 +10,7 @@
 > **直接下载成品即可使用，无需安装任何运行环境（无需 Python / Node / Xcode / Visual Studio）！**
 > 👉 **[点击这里前往 Releases 下载最新版（Windows `.exe` / macOS `.dmg`）](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**
 
-### <img src="assets/windows-logo.svg" width="26" height="26" alt="Windows" />&nbsp; Windows 版使用步骤（Windows 10 / 11）
+### <sub><img src="assets/windows-logo.svg" width="23" height="23" alt="Windows" /></sub>&nbsp; Windows 版使用步骤（Windows 10 / 11）
 
 1. **下载并放入固定文件夹**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork.exe`，建议单独新建一个文件夹存放（例如 `D:\Tools\CampusNetwork\`）。
@@ -25,7 +25,7 @@
    - 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关；
    - 点击右上角 `×` 即可静默收进右下角系统托盘（托盘蓝标 = 守护中，灰标 = 未守护）。
 
-### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" /><img src="assets/apple-logo-light.svg" width="26" height="26" alt="macOS" /></picture>&nbsp; macOS 版使用步骤（M 系列全系 & Intel，macOS 13+）
+### <sub><picture><source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" /><img src="assets/apple-logo-light.svg" width="23" height="23" alt="macOS" /></picture></sub>&nbsp; macOS 版使用步骤（M 系列全系 & Intel，macOS 13+）
 
 1. **下载并安装到「应用程序」**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork-macOS.dmg`，打开镜像后将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。
