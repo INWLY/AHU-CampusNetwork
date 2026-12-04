@@ -26,7 +26,7 @@
    - 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关；
    - 点击右上角 `×` 即可静默收进右下角系统托盘（托盘蓝标 = 守护中，灰标 = 未守护）。
 
-### macOS 版使用步骤（支持 Apple Silicon M1–M4 与 Intel 双架构，macOS 13+）
+### macOS 版使用步骤（支持 Apple Silicon M 系列全系与 Intel 双架构，macOS 13+）
 
 1. 从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**（或 **[Actions 构建产物](https://github.com/INWLY/AHU-CampusNetwork/actions)**）下载 `CampusNetwork-macOS-Universal.dmg`（或 `.zip`），将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。
 2. **首次打开解除 macOS 安全拦截**：
