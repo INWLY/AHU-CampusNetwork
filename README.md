@@ -28,7 +28,7 @@
 
 ### macOS 版使用步骤（支持 Apple Silicon M 系列全系与 Intel 双架构，macOS 13+）
 
-1. 从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**（或 **[Actions 构建产物](https://github.com/INWLY/AHU-CampusNetwork/actions)**）下载 `CampusNetwork-macOS-Universal.dmg`（或 `.zip`），将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。
+1. 从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**（或 **[Actions 构建产物](https://github.com/INWLY/AHU-CampusNetwork/actions)**）下载 `CampusNetwork-macOS.dmg`（或 `.zip`），将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。
 2. **首次打开解除 macOS 安全拦截**：
    > [!TIP]
    > 由于开源应用未购买 Apple 付费开发者公证证书，首次打开时 macOS 可能会提示 **「无法验证开发者」** 或 **「已损坏，无法打开」**。
@@ -83,7 +83,7 @@ CampusNetwork/                # 你自己存放软件的任意目录（如 D:\To
   chmod +x macos/scripts/build-macos.sh
   ./macos/scripts/build-macos.sh
   ```
-  编译产物输出至 `dist-macos/CampusNetwork-macOS-Universal.dmg` 与 `.zip`（也可在 GitHub Actions 中免费云端自动构建）。
+  编译产物输出至 `dist-macos/CampusNetwork-macOS.dmg` 与 `.zip`（也可在 GitHub Actions 中免费云端自动构建）。
 
 ### 源码仓库目录结构
 

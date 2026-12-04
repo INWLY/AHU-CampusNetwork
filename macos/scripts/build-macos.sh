@@ -52,14 +52,14 @@ echo "Ad-hoc signing app bundle..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 
 echo "Packaging ZIP..."
-(cd "$DIST_DIR" && ditto -c -k --sequesterRsrc --keepParent "CampusNetwork.app" "CampusNetwork-macOS-Universal.zip")
+(cd "$DIST_DIR" && ditto -c -k --sequesterRsrc --keepParent "CampusNetwork.app" "CampusNetwork-macOS.zip")
 
 echo "Packaging DMG..."
 DMG_STAGING="$DIST_DIR/dmg-staging"
 mkdir -p "$DMG_STAGING"
 cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
-hdiutil create -volname "AHU CampusNetwork" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DIST_DIR/CampusNetwork-macOS-Universal.dmg"
+hdiutil create -volname "AHU CampusNetwork" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DIST_DIR/CampusNetwork-macOS.dmg"
 rm -rf "$DMG_STAGING"
 
 echo "Done! Outputs in $DIST_DIR:"
