@@ -9,6 +9,10 @@ gui-settings.ini
 
 # 编译产物（建议发布到 GitHub Releases，不入源码库）
 dist/
+dist-macos/
 *.exe
 *.ico
+*.icns
+*.dmg
+*.app/
 *.pdb

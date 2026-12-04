@@ -1,0 +1,489 @@
+import Foundation
+import CryptoKit
+import Darwin
+
+struct SavedCredential {
+    let username: String
+    let password: String
+}
+
+struct PortalSession {
+    var reachable: Bool = false
+    var clientIp: String = ""
+    var clientMac: String = "000000000000"
+    var error: String = ""
+}
+
+struct LoginResult {
+    let accepted: Bool
+    let alreadyOnline: Bool
+    let isAuthError: Bool
+    let code: String
+    let message: String
+}
+
+struct LogoutResult {
+    let success: Bool
+    let alreadyOffline: Bool
+    let message: String
+}
+
+final class CampusPortalClient {
+    static let portalHost = "172.16.253.3"
+    private static let portalBase = "http://172.16.253.3"
+    private static let portalLoginBase = "http://172.16.253.3:801/eportal/?c=Portal&a=login"
+    private static let portalLogoutBase = "http://172.16.253.3:801/eportal/?c=Portal&a=logout"
+    private static let portalFindMacBase = "http://172.16.253.3:801/eportal/?c=Portal&a=find_mac"
+    private static let selfBase = "http://172.16.254.19:8080/Self"
+    private static let jsVersion = "3.3.2"
+
+    private static let probeHosts = [
+        "www.qq.com",
+        "www.bilibili.com",
+        "www.taobao.com"
+    ]
+
+    private static let gbkEncoding: String.Encoding = {
+        let cfEnc = CFStringEncodings.GB_18030_2000.rawValue
+        let nsEnc = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(cfEnc))
+        return String.Encoding(rawValue: nsEnc)
+    }()
+
+    // 直连 URLSession：显式关闭一切系统代理，避免 Clash/Surge/Shadowrocket 拦截校园网内网请求
+    private static func makeDirectSession(timeout: TimeInterval, cookieStorage: HTTPCookieStorage? = nil) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 2
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.httpShouldSetCookies = (cookieStorage != nil)
+        config.httpCookieStorage = cookieStorage
+        config.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) CampusNetwork/2.0"
+        ]
+        return URLSession(configuration: config, delegate: NoRedirectDelegate.shared, delegateQueue: nil)
+    }
+
+    private static func makeCookieRedirectSession(timeout: TimeInterval, cookieStorage: HTTPCookieStorage) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 3
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.httpShouldSetCookies = true
+        config.httpCookieStorage = cookieStorage
+        config.httpAdditionalHeaders = [
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) CampusNetwork/2.0"
+        ]
+        return URLSession(configuration: config)
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+        static let shared = NoRedirectDelegate()
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    private static func syncRequest(_ session: URLSession, request: URLRequest) -> (Data?, HTTPURLResponse?, Error?) {
+        let sem = DispatchSemaphore(value: 0)
+        var outData: Data?
+        var outResp: HTTPURLResponse?
+        var outErr: Error?
+        let task = session.dataTask(with: request) { data, resp, err in
+            outData = data
+            outResp = resp as? HTTPURLResponse
+            outErr = err
+            sem.signal()
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + request.timeoutInterval + 2.0)
+        return (outData, outResp, outErr)
+    }
+
+    private static func decodeBody(_ data: Data) -> String {
+        if let utf8 = String(data: data, encoding: .utf8) {
+            return utf8
+        }
+        if let gbk = String(data: data, encoding: gbkEncoding) {
+            return gbk
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func directGetText(_ urlString: String, timeout: TimeInterval = 4.5) -> (Int, String) {
+        guard let url = URL(string: urlString) else { return (0, "") }
+        let session = makeDirectSession(timeout: timeout)
+        defer { session.invalidateAndCancel() }
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+        let (data, resp, _) = syncRequest(session, request: req)
+        let code = resp?.statusCode ?? 0
+        let body = data.map { decodeBody($0) } ?? ""
+        return (code, body)
+    }
+
+    // MARK: - 严格纯 IPv4 (AF_INET) 外网连通性探测，彻底杜绝教育网免费 IPv6 假在线误判
+    static func testInternetOnline() -> Bool {
+        for host in probeHosts {
+            if probeSingleHostIPv4(host: host, timeoutMs: 3500) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func probeSingleHostIPv4(host: String, timeoutMs: Int32) -> Bool {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET // 强制仅解析 IPv4
+        hints.ai_socktype = SOCK_STREAM
+        var resPtr: UnsafeMutablePointer<addrinfo>?
+        let gai = getaddrinfo(host, "80", &hints, &resPtr)
+        guard gai == 0, let info = resPtr else { return false }
+        defer { freeaddrinfo(resPtr) }
+
+        let fd = Darwin.socket(info.pointee.ai_family, info.pointee.ai_socktype, info.pointee.ai_protocol)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        // 设置非阻塞以精确控制连接超时
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        let connRet = Darwin.connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen)
+        if connRet != 0 && errno != EINPROGRESS {
+            return false
+        }
+
+        if connRet != 0 {
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let pr = Darwin.poll(&pfd, 1, timeoutMs)
+            if pr <= 0 { return false }
+            var soErr: Int32 = 0
+            var soLen = socklen_t(MemoryLayout<Int32>.size)
+            if getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &soLen) != 0 || soErr != 0 {
+                return false
+            }
+        }
+
+        // 恢复阻塞并设置读写超时
+        _ = fcntl(fd, F_SETFL, flags)
+        var tv = timeval(tv_sec: Int(timeoutMs / 1000), tv_usec: Int32((timeoutMs % 1000) * 1000))
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        let httpReq = "GET / HTTP/1.1\r\nHost: \(host)\r\nUser-Agent: Mozilla/5.0 CampusNetwork/2.0\r\nConnection: close\r\n\r\n"
+        let sent = httpReq.withCString { ptr -> Int in
+            Darwin.send(fd, ptr, strlen(ptr), 0)
+        }
+        if sent <= 0 { return false }
+
+        var buf = [UInt8](repeating: 0, count: 1024)
+        let n = Darwin.recv(fd, &buf, buf.count, 0)
+        if n <= 0 { return false }
+
+        let head = String(decoding: buf[0..<n], as: UTF8.self)
+        let lines = head.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first else { return false }
+        let isRedirect = statusLine.contains(" 301 ") || statusLine.contains(" 302 ")
+        if !isRedirect { return false }
+
+        for line in lines.dropFirst() {
+            if line.lowercased().hasPrefix("location:") {
+                let loc = line.dropFirst("location:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if loc.lowercased().hasPrefix("https://\(host.lowercased())") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // MARK: - 获取校园网认证网关分配的本机 IP / MAC
+    static func getSession() -> PortalSession {
+        var session = PortalSession()
+        let rand = Int.random(in: 500...10499)
+        let (code, body) = directGetText("\(portalBase)/drcom/chkstatus?callback=dr1001&v=\(rand)", timeout: 4.0)
+        if code == 200, let json = firstCapture(in: body, pattern: #"dr1001\s*\(\s*(\{.*\})\s*\)"#) {
+            var ip = jsonValue(json, key: "v46ip")
+            if ip.isEmpty { ip = jsonValue(json, key: "ss5") }
+            let mac = jsonValue(json, key: "ss4").replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "")
+            if isValidIPv4(ip) {
+                session.reachable = true
+                session.clientIp = ip
+                session.clientMac = matches(mac, pattern: "^[a-fA-F0-9]{12}$") ? mac : "000000000000"
+                return session
+            }
+        }
+
+        // 兜底：解析首页 v46ip / ss5
+        let (hCode, html) = directGetText("\(portalBase)/", timeout: 4.0)
+        if hCode == 200 {
+            let ip = (firstCapture(in: html, pattern: #"v46ip='([^']+)'"#)
+                ?? firstCapture(in: html, pattern: #"ss5="([^"]+)""#)
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if isValidIPv4(ip) {
+                session.reachable = true
+                session.clientIp = ip
+                if let rawMac = firstCapture(in: html, pattern: #"ss4="([^"]+)""#) {
+                    let cleanMac = rawMac.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: ":", with: "")
+                        .replacingOccurrences(of: "-", with: "")
+                    if matches(cleanMac, pattern: "^[a-fA-F0-9]{12}$") {
+                        session.clientMac = cleanMac
+                    }
+                }
+                return session
+            }
+        }
+
+        session.reachable = false
+        session.error = "无法连接校园网认证页 (\(portalHost))，请检查网线连接。"
+        return session
+    }
+
+    // MARK: - 执行校园网 Portal 登录
+    static func login(cred: SavedCredential, session: PortalSession) -> LoginResult {
+        guard session.reachable, !session.clientIp.isEmpty else {
+            return LoginResult(accepted: false, alreadyOnline: false, isAuthError: false, code: "unreachable",
+                               message: "无法连接到校园网认证服务器 (\(portalHost))。")
+        }
+
+        let rand = Int.random(in: 500...10499)
+        let url = "\(portalLoginBase)"
+            + "&callback=dr1003"
+            + "&login_method=1"
+            + "&user_account=\(urlEncode(cred.username))"
+            + "&user_password=\(urlEncode(cred.password))"
+            + "&wlan_user_ip=\(urlEncode(session.clientIp))"
+            + "&wlan_user_ipv6="
+            + "&wlan_user_mac=\(urlEncode(session.clientMac))"
+            + "&wlan_ac_ip=&wlan_ac_name="
+            + "&jsVersion=\(jsVersion)"
+            + "&v=\(rand)"
+
+        let (statusCode, body) = directGetText(url, timeout: 6.0)
+        guard statusCode == 200 else {
+            return LoginResult(accepted: false, alreadyOnline: false, isAuthError: false, code: "http_\(statusCode)",
+                               message: "认证接口请求失败 (HTTP \(statusCode))。")
+        }
+
+        guard let json = firstCapture(in: body, pattern: #"dr1003\s*\(\s*(\{.*\})\s*\)"#) else {
+            return LoginResult(accepted: false, alreadyOnline: false, isAuthError: false, code: "parse",
+                               message: "认证服务器返回格式异常。")
+        }
+
+        let resultStr = jsonValue(json, key: "result")
+        let retCode = jsonValue(json, key: "ret_code")
+        let msgBase64 = jsonValue(json, key: "msg")
+        let errcode = jsonValue(json, key: "errcode")
+
+        if resultStr == "1" || resultStr.lowercased() == "ok" {
+            return LoginResult(accepted: true, alreadyOnline: false, isAuthError: false, code: "0",
+                               message: "校园网登录成功 (IP: \(session.clientIp))。")
+        }
+        if retCode == "2" {
+            return LoginResult(accepted: false, alreadyOnline: true, isAuthError: false, code: "2",
+                               message: "当前 IP (\(session.clientIp)) 已在线。")
+        }
+
+        var detail = decodeBase64Gbk(msgBase64)
+        if detail.isEmpty { detail = errcode }
+
+        var hint: String
+        switch retCode {
+        case "1": hint = "账号或密码错误，或账号状态异常"
+        case "3": hint = "校园网认证系统繁忙"
+        case "5": hint = "Portal Challenge 失败"
+        case "6": hint = "Portal Challenge 超时"
+        case "7": hint = "RADIUS 认证被拒绝"
+        case "8": hint = "RADIUS 认证超时"
+        case "998": hint = "认证参数不完整"
+        default: hint = "认证被拒绝 (代码 \(retCode.isEmpty ? "未知" : retCode))"
+        }
+        if !detail.isEmpty {
+            hint += "（\(detail)）"
+        }
+
+        return LoginResult(accepted: false, alreadyOnline: false, isAuthError: retCode == "1", code: retCode, message: hint)
+    }
+
+    // MARK: - 真实注销本机（通过安大自助服务平台 RADIUS 强制踢本机下线）
+    static func logoutThisDevice(cred: SavedCredential, session: PortalSession) -> LogoutResult {
+        let targetIp = session.reachable ? session.clientIp : ""
+        var kickedSessions: [String] = []
+        var selfLoginOk = false
+        var selfError = ""
+
+        let cookies = HTTPCookieStorage()
+        let selfSession = makeCookieRedirectSession(timeout: 6.0, cookieStorage: cookies)
+        defer { selfSession.invalidateAndCancel() }
+
+        if let loginUrl = URL(string: "\(selfBase)/login/") {
+            let (d1, _, _) = syncRequest(selfSession, request: URLRequest(url: loginUrl, timeoutInterval: 5.0))
+            if let d1 = d1 {
+                let html = decodeBody(d1)
+                let checkcode = firstCapture(in: html, pattern: #"name="checkcode"\s+value="([^"]+)""#) ?? ""
+
+                if let randUrl = URL(string: "\(selfBase)/login/randomCode?t=\(Int.random(in: 500...99999))") {
+                    _ = syncRequest(selfSession, request: URLRequest(url: randUrl, timeoutInterval: 4.0))
+                }
+
+                if let verifyUrl = URL(string: "\(selfBase)/login/verify") {
+                    var req = URLRequest(url: verifyUrl, timeoutInterval: 6.0)
+                    req.httpMethod = "POST"
+                    req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                    let md5Pass = md5Hex(cred.password)
+                    let post = "foo=&bar=&checkcode=\(urlEncode(checkcode))&account=\(urlEncode(cred.username))&password=\(urlEncode(md5Pass))&code="
+                    req.httpBody = post.data(using: .utf8)
+
+                    let (d2, r2, _) = syncRequest(selfSession, request: req)
+                    let finalUrl = r2?.url?.absoluteString ?? ""
+                    let dashHtml = d2.map { decodeBody($0) } ?? ""
+                    if finalUrl.lowercased().contains("/dashboard") || dashHtml.lowercased().contains("getonlinelist") {
+                        selfLoginOk = true
+                        if let listUrl = URL(string: "\(selfBase)/dashboard/getOnlineList") {
+                            let (d3, _, _) = syncRequest(selfSession, request: URLRequest(url: listUrl, timeoutInterval: 5.0))
+                            let listJson = d3.map { decodeBody($0) } ?? ""
+                            for item in allMatches(in: listJson, pattern: #"\{[^{}]+\}"#) {
+                                let itemIp = jsonValue(item, key: "ip")
+                                let sid = jsonValue(item, key: "sessionId")
+                                if !targetIp.isEmpty && itemIp.caseInsensitiveCompare(targetIp) == .orderedSame && !sid.isEmpty {
+                                    if let offUrl = URL(string: "\(selfBase)/dashboard/tooffline?sessionid=\(urlEncode(sid))") {
+                                        let (d4, _, _) = syncRequest(selfSession, request: URLRequest(url: offUrl, timeoutInterval: 6.0))
+                                        let offResp = d4.map { decodeBody($0) } ?? ""
+                                        if jsonValue(offResp, key: "success").lowercased() == "true" {
+                                            kickedSessions.append(sid)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        selfError = "自助服务平台登录失败（请确认账号密码正确）。"
+                    }
+                }
+            } else {
+                selfError = "连接自助服务平台 (172.16.254.19:8080) 失败。"
+            }
+        }
+
+        // 补充调用 ePortal RADIUS 注销
+        if !targetIp.isEmpty {
+            let realMac = findOnlineMacFromPortal(username: cred.username, clientIp: targetIp) ?? session.clientMac
+            for mode in [1, 0] {
+                let url = "\(portalLogoutBase)&callback=dr1006&login_method=1"
+                    + "&user_account=\(urlEncode(cred.username))"
+                    + "&user_password=\(urlEncode(cred.password))"
+                    + "&ac_logout=\(mode)&register_mode=1"
+                    + "&wlan_user_ip=\(urlEncode(targetIp))&wlan_user_ipv6=&wlan_vlan_id=0"
+                    + "&wlan_user_mac=\(urlEncode(realMac))&wlan_ac_ip=&wlan_ac_name="
+                    + "&jsVersion=\(jsVersion)&v=\(Int.random(in: 500...10499))"
+                _ = directGetText(url, timeout: 4.0)
+            }
+        }
+
+        Thread.sleep(forTimeInterval: 1.5)
+        let stillOnline = testInternetOnline()
+
+        if !stillOnline {
+            if !kickedSessions.isEmpty {
+                return LogoutResult(success: true, alreadyOffline: false,
+                                    message: "本机已成功注销下线（IP: \(targetIp)，会话 \(kickedSessions.joined(separator: ","))）。")
+            }
+            if selfLoginOk {
+                return LogoutResult(success: true, alreadyOffline: true,
+                                    message: "本机当前已处于离线状态（IP: \(targetIp.isEmpty ? "未知" : targetIp)）。")
+            }
+            return LogoutResult(success: true, alreadyOffline: false, message: "本机已注销下线，外网连接已断开。")
+        }
+
+        if !kickedSessions.isEmpty {
+            return LogoutResult(success: false, alreadyOffline: false,
+                                message: "已发送强制下线指令（会话 \(kickedSessions.joined(separator: ","))），但外网暂未断开，请稍后检测。")
+        }
+        if !selfError.isEmpty {
+            return LogoutResult(success: false, alreadyOffline: false, message: "注销失败：\(selfError)")
+        }
+        return LogoutResult(success: false, alreadyOffline: false,
+                            message: "未在自助服务在线列表中找到本机 IP（\(targetIp.isEmpty ? "未知" : targetIp)）。")
+    }
+
+    private static func findOnlineMacFromPortal(username: String, clientIp: String) -> String? {
+        let url = "\(portalFindMacBase)&callback=dr1004&user_account=\(urlEncode(username))&login_method=1&find_mac=0"
+            + "&wlan_user_ip=\(urlEncode(clientIp))&jsVersion=\(jsVersion)&v=\(Int.random(in: 500...10499))"
+        let (code, body) = directGetText(url, timeout: 4.0)
+        guard code == 200, let json = firstCapture(in: body, pattern: #"dr1004\s*\(\s*(\{.*\})\s*\)"#) else { return nil }
+        for item in allMatches(in: json, pattern: #"\{[^{}]+\}"#) {
+            if jsonValue(item, key: "online_ip").caseInsensitiveCompare(clientIp) == .orderedSame {
+                let mac = jsonValue(item, key: "online_mac").replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "")
+                if matches(mac, pattern: "^[a-fA-F0-9]{12}$") { return mac }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - 工具函数
+    private static func urlEncode(_ s: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    private static func md5Hex(_ text: String) -> String {
+        let digest = Insecure.MD5.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func decodeBase64Gbk(_ input: String) -> String {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = Data(base64Encoded: trimmed) else { return "" }
+        return decodeBody(data).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isValidIPv4(_ ip: String) -> Bool {
+        var addr = in_addr()
+        return ip != "0.0.0.0" && ip.withCString { inet_pton(AF_INET, $0, &addr) == 1 }
+    }
+
+    private static func jsonValue(_ json: String, key: String) -> String {
+        let escaped = NSRegularExpression.escapedPattern(for: key)
+        let pattern = "\"\(escaped)\"\\s*:\\s*(?:\"([^\"]*)\"|([^,}\\s]+))"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return "" }
+        let range = NSRange(json.startIndex..<json.endIndex, in: json)
+        guard let m = regex.firstMatch(in: json, options: [], range: range) else { return "" }
+        let g1 = m.range(at: 1)
+        let g2 = m.range(at: 2)
+        let picked = g1.location != NSNotFound ? g1 : g2
+        guard picked.location != NSNotFound, let r = Range(picked, in: json) else { return "" }
+        let val = String(json[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return val == "null" ? "" : val
+    }
+
+    private static func firstCapture(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        guard let m = regex.firstMatch(in: text, options: [], range: range), m.numberOfRanges > 1 else { return nil }
+        let r = m.range(at: 1)
+        guard r.location != NSNotFound, let sr = Range(r, in: text) else { return nil }
+        return String(text[sr])
+    }
+
+    private static func allMatches(in text: String, pattern: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return regex.matches(in: text, options: [], range: range).compactMap { m in
+            Range(m.range, in: text).map { String(text[$0]) }
+        }
+    }
+
+    private static func matches(_ text: String, pattern: String) -> Bool {
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+}

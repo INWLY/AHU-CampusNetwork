@@ -1,16 +1,16 @@
 # AHU 校园网自动登录助手（CampusNetwork）
 
-专为安徽大学（AHU）有线校园网（`http://172.16.253.3/`）打造的 **Windows 原生单文件便携工具**：无需安装、无黑窗口、断线自动重连、一键真正踢本机下线，适合长期挂机与远程桌面（SSH / RDP / 向日葵 / ToDesk 等）场景。
+专为安徽大学（AHU）有线校园网（`http://172.16.253.3/`）打造的 **Windows / macOS 原生轻量工具**：无黑窗口、断线自动重连、一键真正踢本机下线，适合长期挂机与远程桌面（SSH / RDP / 向日葵 / ToDesk 等）场景。
 
 ---
 
 ## 🚀 快速使用（普通用户直接看这里）
 
 > [!IMPORTANT]
-> **直接下载成品即可使用，无需安装任何运行环境（无需 Python / Node / Visual Studio）！**
-> 👉 **[点击这里前往 Releases 下载最新版 `CampusNetwork.exe`](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**
+> **直接下载成品即可使用，无需安装任何运行环境（无需 Python / Node / Xcode / Visual Studio）！**
+> 👉 **[点击这里前往 Releases 下载最新版（Windows `.exe` / macOS `.dmg`）](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**
 
-### 使用步骤
+### Windows 版使用步骤
 
 1. **下载并放入固定文件夹**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork.exe`，建议单独新建一个文件夹存放（例如 `D:\Tools\CampusNetwork\`）。
@@ -25,6 +25,19 @@
    - 输入你的校园网账号与密码，点击 **「保存账号」**；
    - 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关；
    - 点击右上角 `×` 即可静默收进右下角系统托盘（托盘蓝标 = 守护中，灰标 = 未守护）。
+
+### macOS 版使用步骤（支持 Apple Silicon M1–M4 与 Intel 双架构，macOS 13+）
+
+1. 从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**（或 **[Actions 构建产物](https://github.com/INWLY/AHU-CampusNetwork/actions)**）下载 `CampusNetwork-macOS-Universal.dmg`（或 `.zip`），将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。
+2. **首次打开解除 macOS 安全拦截**：
+   > [!TIP]
+   > 由于开源应用未购买 Apple 付费开发者公证证书，首次打开时 macOS 可能会提示 **「无法验证开发者」** 或 **「已损坏，无法打开」**。
+   > 打开「终端（Terminal）」执行下面这一行命令即可解除隔离标记，随后双击正常打开：
+   > ```bash
+   > xattr -cr /Applications/CampusNetwork.app
+   > ```
+3. 填写校园网账号密码并点击「保存账号」（密码加密保存于 macOS 系统钥匙串 Keychain），开启守护与「开机自启」后，点窗口红叉会静默缩进**顶部菜单栏**（蓝标 = 守护中，灰标 = 未守护）。
+   - **macOS 卸载**：先在软件里关闭「开机自启」→ 点「彻底退出」→ 把 `CampusNetwork.app` 拖进废纸篓，并可按需删掉 `~/Library/Application Support/CampusNetwork`。
 
 ### 便携运行目录结构
 
@@ -59,25 +72,35 @@ CampusNetwork/                # 你自己存放软件的任意目录（如 D:\To
 
 ## 🛠️ 从源码自行编译（开发者）
 
-无需安装 Visual Studio，在任意 Windows 10 / 11 上直接运行 PowerShell 脚本，即可调用系统内置的 `.NET Framework 4.x csc.exe` 编译出独立 `CampusNetwork.exe`：
+- **Windows（无需 Visual Studio）**：
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
+  ```
+  编译产物输出至 `dist\CampusNetwork.exe`。
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
-```
-
-编译产物输出至 `dist\CampusNetwork.exe`。
+- **macOS（需 Xcode Command Line Tools，输出 Apple Silicon + Intel 通用包）**：
+  ```bash
+  chmod +x macos/scripts/build-macos.sh
+  ./macos/scripts/build-macos.sh
+  ```
+  编译产物输出至 `dist-macos/CampusNetwork-macOS-Universal.dmg` 与 `.zip`（也可在 GitHub Actions 中免费云端自动构建）。
 
 ### 源码仓库目录结构
 
 ```text
 AHU-CampusNetwork/
-├── src/
-│   ├── CampusNetwork.cs    # 完整 WPF GUI + 托盘 + 校园网认证/注销引擎源码
-│   └── app.manifest        # Windows HiDPI 清晰显示清单
-├── scripts/
-│   ├── make-icon.ps1       # 生成多分辨率应用图标
-│   └── build.ps1           # 一键编译脚本（输出 dist/CampusNetwork.exe）
-├── LICENSE                 # MIT 开源协议
+├── src/                        # Windows 原生 WPF 单文件源码
+│   ├── CampusNetwork.cs
+│   └── app.manifest
+├── scripts/                    # Windows 一键编译脚本
+│   ├── make-icon.ps1
+│   └── build.ps1
+├── macos/                      # macOS 原生 SwiftUI + 菜单栏版源码
+│   ├── src/
+│   ├── scripts/
+│   └── Info.plist
+├── .github/workflows/          # GitHub Actions 云端自动构建 macOS 通用包
+├── LICENSE                     # MIT 开源协议
 └── README.md
 ```
 
