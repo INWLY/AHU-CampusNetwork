@@ -65,6 +65,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        model.isWindowVisible = false
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        syncWindowVisibility()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        syncWindowVisibility()
+    }
+
+    func applicationDidHide(_ notification: Notification) {
+        model.isWindowVisible = false
+    }
+
+    func applicationDidUnhide(_ notification: Notification) {
+        syncWindowVisibility()
+    }
+
+    private func syncWindowVisibility() {
+        guard let win = window else {
+            model.isWindowVisible = false
+            return
+        }
+        let visible = win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+        if model.isWindowVisible != visible {
+            model.isWindowVisible = visible
+        }
+    }
+
     private func setupMainWindow() {
         let hosting = NSHostingController(rootView: MainView(model: model))
         let win = NSWindow(contentViewController: hosting)

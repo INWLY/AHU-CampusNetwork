@@ -1,18 +1,18 @@
 # AHU 校园网自动登录助手（CampusNetwork）
 
 <p>
-  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest">
-    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
+  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest" title="下载 Windows 版">
+    <img src="assets/windows-logo.svg" width="24" height="24" align="absmiddle" alt="Windows" />
   </a>
-  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest">
-    <img src="https://img.shields.io/badge/macOS-13%2B%20(M%E7%B3%BB%E5%88%97%20%2F%20Intel)-18181B?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 13+" />
+  &nbsp;<strong>Windows 10 / 11</strong>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest" title="下载 macOS 版">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" />
+      <img src="assets/apple-logo-light.svg" width="24" height="24" align="absmiddle" alt="macOS" />
+    </picture>
   </a>
-  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest">
-    <img src="https://img.shields.io/github/v/release/INWLY/AHU-CampusNetwork?style=for-the-badge&label=Release&color=2563EB" alt="Latest Release" />
-  </a>
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-MIT-16A34A?style=for-the-badge" alt="MIT License" />
-  </a>
+  &nbsp;<strong>macOS 13+（M 系列全系 &amp; Intel）</strong>
 </p>
 
 专为安徽大学（AHU）有线校园网（`http://172.16.253.3/`）打造的 **Windows / macOS 原生轻量工具**：无黑窗口、断线自动重连、一键真正踢本机下线，适合长期挂机与远程桌面（SSH / RDP / 向日葵 / ToDesk 等）场景。
@@ -25,7 +25,7 @@
 > **直接下载成品即可使用，无需安装任何运行环境（无需 Python / Node / Xcode / Visual Studio）！**
 > 👉 **[点击这里前往 Releases 下载最新版（Windows `.exe` / macOS `.dmg`）](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**
 
-### <img src="https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white" height="20" align="absmiddle" alt="Windows" /> Windows 版使用步骤（Windows 10 / 11）
+### <img src="assets/windows-logo.svg" width="20" height="20" align="absmiddle" alt="Windows" /> Windows 版使用步骤（Windows 10 / 11）
 
 1. **下载并放入固定文件夹**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork.exe`，建议单独新建一个文件夹存放（例如 `D:\Tools\CampusNetwork\`）。
@@ -41,7 +41,7 @@
    - 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关；
    - 点击右上角 `×` 即可静默收进右下角系统托盘（托盘蓝标 = 守护中，灰标 = 未守护）。
 
-### <img src="https://img.shields.io/badge/macOS-18181B?style=flat-square&logo=apple&logoColor=white" height="20" align="absmiddle" alt="macOS" /> macOS 版使用步骤（M 系列全系 & Intel，macOS 13+）
+### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" /><img src="assets/apple-logo-light.svg" width="20" height="20" align="absmiddle" alt="macOS" /></picture> macOS 版使用步骤（M 系列全系 & Intel，macOS 13+）
 
 1. **下载并安装到「应用程序」**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork-macOS.dmg`，打开镜像后将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。

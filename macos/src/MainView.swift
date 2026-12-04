@@ -89,7 +89,7 @@ struct OrbitParticlesOverlay: View {
 
     var body: some View {
         if active {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: !active)) { timeline in
                 let sec = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { ctx, size in
                     let w = size.width
@@ -118,6 +118,7 @@ struct OrbitParticlesOverlay: View {
                         ctx.fill(Path(ellipseIn: coreRect), with: .color(p.color))
                     }
                 }
+                .drawingGroup()
                 .allowsHitTesting(false)
             }
         }
@@ -229,22 +230,11 @@ struct MainView: View {
         .padding(.bottom, 14)
         .frame(width: 548)
         .background(Color(hex: 0xF3F6FB))
+        .onAppear {
+            syncAnimations(running: activeVisual)
+        }
         .onChange(of: activeVisual) { running in
-            if running {
-                glowBreath = false
-                pulseWave = false
-                withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                    glowBreath = true
-                }
-                withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) {
-                    pulseWave = true
-                }
-            } else {
-                withAnimation(.default) {
-                    glowBreath = false
-                    pulseWave = false
-                }
-            }
+            syncAnimations(running: running)
         }
         .alert("提示", isPresented: Binding(
             get: { model.alertMessage != nil },
@@ -263,6 +253,24 @@ struct MainView: View {
             Text(model.isMonitoring
                  ? "确定要将本台设备从校园网强制踢下线吗？注销前将自动停止后台守护，避免立即重连。"
                  : "确定要将本台设备从校园网强制踢下线吗？")
+        }
+    }
+
+    private func syncAnimations(running: Bool) {
+        if running {
+            glowBreath = false
+            pulseWave = false
+            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
+                glowBreath = true
+            }
+            withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) {
+                pulseWave = true
+            }
+        } else {
+            withAnimation(.linear(duration: 0.01)) {
+                glowBreath = false
+                pulseWave = false
+            }
         }
     }
 
@@ -410,17 +418,21 @@ struct MainView: View {
             }
             .padding(16)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [cardTopTint, .white], startPoint: .topLeading, endPoint: .bottomTrailing))
+                ZStack {
+                    if activeVisual {
+                        // 独立静态阴影层 + 纯 GPU 图层透明度呼吸动画，避免每帧重绘整个卡片文字与控件的阴影
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(.white)
+                            .shadow(color: dotColor.opacity(0.38), radius: 14, x: 0, y: 0)
+                            .opacity(glowBreath ? 1.0 : 0.42)
+                    }
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [cardTopTint, .white], startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(cardBorderColor, lineWidth: model.isMonitoring ? 1.5 : 1.0)
-            )
-            .shadow(
-                color: activeVisual ? dotColor.opacity(glowBreath ? 0.36 : 0.16) : .clear,
-                radius: activeVisual ? 16 : 0,
-                x: 0, y: 0
             )
 
             OrbitParticlesOverlay(active: activeVisual)
