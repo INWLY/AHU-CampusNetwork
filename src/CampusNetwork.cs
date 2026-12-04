@@ -502,10 +502,12 @@ namespace CampusWifiApp
         private const string SelfBase = "http://172.16.254.19:8080/Self";
         private const string JsVersion = "3.3.2";
 
-        private static readonly string[] ProbeUrls = new string[]
+        // 严格使用 IPv4 探测非白名单公网 HTTPS 跳转，彻底杜绝校园网免费 IPv6 或系统白名单导致的“假在线”误判
+        private static readonly string[] ProbeHosts = new string[]
         {
-            "http://connect.rom.miui.com/generate_204",
-            "http://connectivitycheck.platform.hicloud.com/generate_204"
+            "www.qq.com",
+            "www.bilibili.com",
+            "www.taobao.com"
         };
 
         private static readonly Random Rng = new Random();
@@ -555,27 +557,59 @@ namespace CampusWifiApp
 
         public static bool TestInternetOnline()
         {
-            foreach (string url in ProbeUrls)
+            for (int i = 0; i < ProbeHosts.Length; i++)
             {
+                string host = ProbeHosts[i];
                 try
                 {
-                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    IPAddress[] addrs = Dns.GetHostAddresses(host);
+                    IPAddress ipv4 = null;
+                    for (int j = 0; j < addrs.Length; j++)
+                    {
+                        if (addrs[j].AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        {
+                            ipv4 = addrs[j];
+                            break;
+                        }
+                    }
+                    if (ipv4 == null) continue;
+
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://" + ipv4.ToString() + "/");
+                    req.Host = host;
                     req.Method = "GET";
                     req.Proxy = null;
                     req.AllowAutoRedirect = false;
                     req.Timeout = 3500;
                     req.ReadWriteTimeout = 3500;
                     req.KeepAlive = false;
-                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CampusNetwork/2.0";
+
+                    HttpWebResponse resp = null;
+                    try
                     {
-                        if ((int)resp.StatusCode == 204) return true;
+                        resp = (HttpWebResponse)req.GetResponse();
                     }
-                }
-                catch (WebException ex)
-                {
-                    if (ex.Response != null)
+                    catch (WebException ex)
                     {
-                        try { ex.Response.Close(); } catch { }
+                        resp = ex.Response as HttpWebResponse;
+                    }
+
+                    if (resp != null)
+                    {
+                        try
+                        {
+                            int code = (int)resp.StatusCode;
+                            string loc = resp.Headers["Location"] ?? "";
+                            if ((code == 301 || code == 302) &&
+                                loc.StartsWith("https://" + host, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return true;
+                            }
+                        }
+                        finally
+                        {
+                            try { resp.Close(); } catch { }
+                        }
                     }
                 }
                 catch
@@ -2270,7 +2304,7 @@ namespace CampusWifiApp
             await Task.Run(delegate
             {
                 session = CampusPortalClient.GetSession();
-                online = (session != null && session.PortalOnline) || CampusPortalClient.TestInternetOnline();
+                online = CampusPortalClient.TestInternetOnline();
             });
 
             if (_isMonitoring) return;
@@ -2395,7 +2429,7 @@ namespace CampusWifiApp
                 await Task.Run(delegate
                 {
                     session = CampusPortalClient.GetSession();
-                    online = (session != null && session.PortalOnline) || CampusPortalClient.TestInternetOnline();
+                    online = CampusPortalClient.TestInternetOnline();
                     if (!online && session != null && session.Reachable && cred != null)
                     {
                         loginRes = CampusPortalClient.Login(cred, session);
@@ -2472,7 +2506,7 @@ namespace CampusWifiApp
                         _lastKnownIp = session.ClientIp;
                     }
 
-                    bool online = (session != null && session.PortalOnline) || CampusPortalClient.TestInternetOnline();
+                    bool online = CampusPortalClient.TestInternetOnline();
 
                     if (online)
                     {
@@ -3176,8 +3210,7 @@ namespace CampusWifiApp
 
             if (cliCheck)
             {
-                PortalSession s = CampusPortalClient.GetSession();
-                bool ok = (s != null && s.PortalOnline) || CampusPortalClient.TestInternetOnline();
+                bool ok = CampusPortalClient.TestInternetOnline();
                 return ok ? 0 : 1;
             }
 
