@@ -1,20 +1,5 @@
 # AHU 校园网自动登录助手（CampusNetwork）
 
-<p>
-  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest" title="下载 Windows 版">
-    <img src="assets/windows-logo.svg" width="24" height="24" align="absmiddle" alt="Windows" />
-  </a>
-  &nbsp;<strong>Windows 10 / 11</strong>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/INWLY/AHU-CampusNetwork/releases/latest" title="下载 macOS 版">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" />
-      <img src="assets/apple-logo-light.svg" width="24" height="24" align="absmiddle" alt="macOS" />
-    </picture>
-  </a>
-  &nbsp;<strong>macOS 13+（M 系列全系 &amp; Intel）</strong>
-</p>
-
 专为安徽大学（AHU）有线校园网（`http://172.16.253.3/`）打造的 **Windows / macOS 原生轻量工具**：无黑窗口、断线自动重连、一键真正踢本机下线，适合长期挂机与远程桌面（SSH / RDP / 向日葵 / ToDesk 等）场景。
 
 ---
@@ -25,14 +10,13 @@
 > **直接下载成品即可使用，无需安装任何运行环境（无需 Python / Node / Xcode / Visual Studio）！**
 > 👉 **[点击这里前往 Releases 下载最新版（Windows `.exe` / macOS `.dmg`）](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**
 
-### <img src="assets/windows-logo.svg" width="20" height="20" align="absmiddle" alt="Windows" /> Windows 版使用步骤（Windows 10 / 11）
+### <img src="assets/windows-logo.svg" width="26" height="26" alt="Windows" />&nbsp; Windows 版使用步骤（Windows 10 / 11）
 
 1. **下载并放入固定文件夹**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork.exe`，建议单独新建一个文件夹存放（例如 `D:\Tools\CampusNetwork\`）。
 
 2. **双击运行 `CampusNetwork.exe`**
-   > [!TIP]
-   > **首次双击遇到 Windows 安全提示怎么办？**
+   > 💡 **首次双击遇到 Windows 安全提示怎么办？**
    > 由于个人开源程序未购买商业代码签名证书，首次双击时 Windows 可能会弹出蓝色提示框 **「Windows 已保护你的电脑」**。
    > 只需点击提示框中的 **「更多信息」** → 再点击 **「仍要运行」** 即可正常启动（后续再次打开不会再弹出；所有源码完全公开透明，也可以按下方步骤自行编译）。
 
@@ -41,14 +25,13 @@
    - 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关；
    - 点击右上角 `×` 即可静默收进右下角系统托盘（托盘蓝标 = 守护中，灰标 = 未守护）。
 
-### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" /><img src="assets/apple-logo-light.svg" width="20" height="20" align="absmiddle" alt="macOS" /></picture> macOS 版使用步骤（M 系列全系 & Intel，macOS 13+）
+### <picture><source media="(prefers-color-scheme: dark)" srcset="assets/apple-logo-dark.svg" /><img src="assets/apple-logo-light.svg" width="26" height="26" alt="macOS" /></picture>&nbsp; macOS 版使用步骤（M 系列全系 & Intel，macOS 13+）
 
 1. **下载并安装到「应用程序」**
    从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork-macOS.dmg`，打开镜像后将 `CampusNetwork.app` 拖入「应用程序（Applications）」文件夹。
 
 2. **双击运行 `CampusNetwork.app`**
-   > [!TIP]
-   > **首次双击遇到 macOS 安全提示怎么办？**
+   > 💡 **首次双击遇到 macOS 安全提示怎么办？**
    > 由于个人开源程序未购买 Apple 付费开发者公证证书，首次双击时 macOS 可能会提示 **「无法验证开发者」** 或 **「已损坏，无法打开」**。
    > 打开「终端（Terminal）」执行下面这一行命令解除隔离标记，随后再次**双击 `CampusNetwork.app`** 即可正常打开（后续再次打开不会再弹出）：
    > ```bash
