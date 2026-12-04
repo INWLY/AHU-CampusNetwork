@@ -2,44 +2,72 @@
 
 专为安徽大学（AHU）有线校园网（`http://172.16.253.3/`）打造的 **Windows 原生单文件便携工具**：无需安装、无黑窗口、断线自动重连、一键真正踢本机下线，适合长期挂机与远程桌面（SSH / RDP / 向日葵 / ToDesk 等）场景。
 
-## 核心特性
+---
 
-- **纯绿色便携单文件**：仅约 `170 KB`，零第三方依赖（无需安装 Python / Node / .NET 额外运行库，Windows 10/11 双击即用）；账号、设置与日志均保存在同级 `data/` 目录，不向 `AppData` 写任何文件。
-- **断线极速重连**：定时直连探测外网连通性，并监听 Windows 网卡状态变化（插拔网线 / 休眠唤醒立即触发）；自动向 `172.16.253.3` 获取真实校园网 IP（**兼容 Clash / Mihomo TUN 虚拟网卡与系统代理**，不会误取虚拟 IP）。
+## 🚀 快速使用（普通用户直接看这里）
+
+> [!IMPORTANT]
+> **直接下载成品即可使用，无需安装任何运行环境（无需 Python / Node / Visual Studio）！**
+> 👉 **[点击这里前往 Releases 下载最新版 `CampusNetwork.exe`](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)**
+
+### 使用步骤
+
+1. **下载并放入固定文件夹**
+   从 **[Releases 页面](https://github.com/INWLY/AHU-CampusNetwork/releases/latest)** 下载 `CampusNetwork.exe`，建议单独新建一个文件夹存放（例如 `D:\Tools\CampusNetwork\`）。
+
+2. **双击运行 `CampusNetwork.exe`**
+   > [!TIP]
+   > **首次运行遇到 Windows 安全提示怎么办？**
+   > 由于个人开源程序未购买商业代码签名证书，首次双击时 Windows 可能会弹出蓝色提示框 **「Windows 已保护你的电脑」**。
+   > 只需点击提示框中的 **「更多信息」** → 再点击 **「仍要运行」** 即可正常启动（后续再次打开不会再弹出；所有源码完全公开透明，也可以按下方步骤自行编译）。
+
+3. **配置账号并开启守护**
+   - 输入你的校园网账号与密码，点击 **「保存账号」**；
+   - 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关；
+   - 点击右上角 `×` 即可静默收进右下角系统托盘（托盘蓝标 = 守护中，灰标 = 未守护）。
+
+### 便携运行目录结构
+
+本程序为**纯绿色便携模式**，所有配置和日志都会自动保存在 `CampusNetwork.exe` 同级目录的 `data/` 中，**绝不向 `AppData` 或系统目录写入任何文件**：
+
+```text
+CampusNetwork/                # 你自己存放软件的任意目录（如 D:\Tools\CampusNetwork\）
+├── CampusNetwork.exe         # 下载的主程序（双击运行）
+└── data/                     # 首次保存账号或运行后自动生成
+    ├── credential.xml        # Windows DPAPI 加密保存的账号密码（本地加密，无明文）
+    ├── gui-settings.ini      # 巡检间隔等本地配置
+    └── monitor.log           # 运行记录（自动清理，最多保留 30 天）
+```
+
+> **如何彻底卸载**：在软件内先关闭 **「开机自启」** → 点击右下角 **「彻底退出」** → 直接把整个 `CampusNetwork` 文件夹删掉即可，零残留。
+
+---
+
+## ✨ 核心特性
+
+- **纯绿色便携单文件**：约 `170 KB`，Windows 10 / 11 双击即用，零第三方依赖，支持整个文件夹随意拷贝/移动（再次打开会自动更新开机自启路径）。
+- **断线极速重连**：定时直连探测外网连通性，并监听 Windows 网卡变化（插拔网线 / 休眠唤醒立即触发）；自动向 `172.16.253.3` 获取真实校园网 IP（**兼容 Clash / Mihomo TUN 虚拟网卡与系统代理**，不会误取虚拟 IP）。
 - **真正有效的「注销下线」**：绕过校园网登录页假注销问题，通过安大用户自助服务平台（`172.16.254.19:8080/Self`）精准定位本机 IP 对应的在线会话，通过 RADIUS 强制踢本机下线（不影响同一账号下的其他设备）。
-- **清晰直观的桌面界面 & 系统托盘**：
-  - 开启后台守护时呈现蓝色柔和呼吸光晕与环绕星尘粒子特效，右下角托盘图标同步变蓝；未守护时托盘为灰色，状态一目了然。
-  - 点击右上角 `×` 静默最小化到托盘且自动休眠 UI、回收空闲内存（后台常驻仅 ~6–12 MB）；点击右下角「彻底退出」或托盘右键菜单可完全退出。
+- **精致桌面界面 & 低占用托盘**：
+  - 开启后台守护时呈现蓝色高斯呼吸光晕与环绕星尘粒子特效，右下角托盘图标同步变蓝；未守护时托盘为灰色，状态一目了然。
+  - 点击右上角 `×` 静默缩入托盘，自动停止全部动画、卸载渲染滤镜并回收空闲内存（后台常驻物理内存仅约 `6~12 MB`）。
 - **隐私与安全**：
-  - 密码仅在本地通过 **Windows DPAPI**（当前 Windows 用户密钥）加密存储于 `data/credential.xml`，硬盘不保存明文，程序绝不向任何第三方服务器上传数据。
-  - 连续密码错误自动退避防锁号；日志自动清理，最多保留 30 天。
+  - 密码仅在本机通过 **Windows DPAPI**（绑定当前 Windows 用户密钥）加密保存于 `data/credential.xml`，绝不向任何第三方服务器上传数据。
+  - 连续密码错误自动退避防锁号；界面最多显示最近 30 条日志，磁盘日志自动清理最多保留 30 天。
 
 ---
 
-## 快速使用（推荐普通用户）
+## 🛠️ 从源码自行编译（开发者）
 
-1. 打开本仓库右侧的 **[Releases](https://github.com/INWLY/AHU-CampusNetwork/releases)** 页面，下载最新版 `CampusNetwork.exe`。
-2. 放到任意固定文件夹（如 `D:\Tools\CampusNetwork\`）中，双击运行。
-3. 填写你的校园网账号和密码，点击 **「保存账号」**。
-4. 点击 **「启动后台守护」**，按需打开 **「开机自启」** 开关，随后可直接点右上角 `×` 最小化到右下角托盘。
-
-> **彻底卸载**：先关闭软件内的「开机自启」开关 → 点击「彻底退出」→ 直接删除整个文件夹即可，零残留。
-
----
-
-## 从源码自行编译
-
-无需 Visual Studio，在任意 Windows 10 / 11 上直接运行 PowerShell 脚本即可调用系统内置的 `.NET Framework 4.x csc.exe` 编译出独立 `CampusNetwork.exe`：
+无需安装 Visual Studio，在任意 Windows 10 / 11 上直接运行 PowerShell 脚本，即可调用系统内置的 `.NET Framework 4.x csc.exe` 编译出独立 `CampusNetwork.exe`：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 ```
 
-编译产物位于 `dist\CampusNetwork.exe`。
+编译产物输出至 `dist\CampusNetwork.exe`。
 
----
-
-## 目录结构
+### 源码仓库目录结构
 
 ```text
 AHU-CampusNetwork/
@@ -55,10 +83,10 @@ AHU-CampusNetwork/
 
 ---
 
-## 开发者
+## 👤 开发者
 
 - **作者**：INWLY
-- **主页**：https://inwly.github.io/
+- **HomePage**：https://inwly.github.io/
 - **GitHub**：https://github.com/INWLY
 - **微信**：`INWLY_02`
 
