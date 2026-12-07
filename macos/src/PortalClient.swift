@@ -79,7 +79,7 @@ final class CampusPortalClient {
         return URLSession(configuration: config, delegate: NoRedirectDelegate.shared, delegateQueue: nil)
     }()
 
-    private static func makeCookieRedirectSession(timeout: TimeInterval, cookieStorage: HTTPCookieStorage) -> URLSession {
+    private static func makeCookieRedirectSession(timeout: TimeInterval) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.urlCache = nil
@@ -87,7 +87,7 @@ final class CampusPortalClient {
         config.timeoutIntervalForResource = timeout + 3
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.httpShouldSetCookies = true
-        config.httpCookieStorage = cookieStorage
+        config.httpCookieAcceptPolicy = .always
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) CampusNetwork/2.0"
         ]
@@ -169,6 +169,9 @@ final class CampusPortalClient {
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
 
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
         // 设置非阻塞以精确控制连接超时
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
@@ -201,15 +204,40 @@ final class CampusPortalClient {
         }
         if sent <= 0 { return false }
 
+        var received = Data()
+        received.reserveCapacity(2048)
         var buf = [UInt8](repeating: 0, count: 1024)
-        let n = Darwin.recv(fd, &buf, buf.count, 0)
-        if n <= 0 { return false }
+        let headerEndCRLF = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        let headerEndLF = Data([0x0A, 0x0A])
+        while received.count < 2048 {
+            let n = Darwin.recv(fd, &buf, min(buf.count, 2048 - received.count), 0)
+            if n <= 0 { break }
+            received.append(contentsOf: buf[0..<n])
+            if received.range(of: headerEndCRLF) != nil || received.range(of: headerEndLF) != nil {
+                break
+            }
+        }
+        guard !received.isEmpty else { return false }
 
-        let head = String(decoding: buf[0..<n], as: UTF8.self)
-        let lines = head.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
+        let rawHead: Data
+        if let endRange = received.range(of: headerEndCRLF) {
+            rawHead = received[..<endRange.lowerBound]
+        } else if let endRange = received.range(of: headerEndLF) {
+            rawHead = received[..<endRange.lowerBound]
+        } else {
+            rawHead = received
+        }
+
+        // 注意：在 Swift 中 "\r\n" 是单个 Character (Extended Grapheme Cluster)，
+        // 不可用 $0 == "\r" || $0 == "\n" 判断，必须使用 isNewline 才能正确按 CRLF 拆分 HTTP 响应头。
+        let head = String(decoding: rawHead, as: UTF8.self)
+        let lines = head.split(whereSeparator: { $0.isNewline })
         guard let statusLine = lines.first else { return false }
-        let isRedirect = statusLine.contains(" 301 ") || statusLine.contains(" 302 ")
-        if !isRedirect { return false }
+        let statusParts = statusLine.split(separator: " ")
+        guard statusParts.count >= 2,
+              statusParts[1] == "301" || statusParts[1] == "302" || statusParts[1] == "307" || statusParts[1] == "308" else {
+            return false
+        }
 
         let expectedPrefix = "https://\(host.lowercased())"
         for line in lines.dropFirst() {
@@ -470,8 +498,8 @@ final class CampusPortalClient {
         var selfLoginOk = false
         var selfError = ""
 
-        let cookies = HTTPCookieStorage()
-        let selfSession = makeCookieRedirectSession(timeout: 6.0, cookieStorage: cookies)
+        // 使用 ephemeral 默认隔离的内存 CookieStorage；注意直接实例化 HTTPCookieStorage() 会丢失所有 Cookie
+        let selfSession = makeCookieRedirectSession(timeout: 6.0)
         defer { selfSession.invalidateAndCancel() }
 
         if let loginUrl = URL(string: "\(selfBase)/login/") {

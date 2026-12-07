@@ -165,10 +165,28 @@ struct OrbitParticlesOverlay: View {
 // MARK: - 主界面
 struct MainView: View {
     @ObservedObject var model: AppModel
-    @State private var showAboutPopover = false
-    @State private var copiedWechat = false
-    @State private var glowBreath = false
-    @State private var pulseWave = false
+    // 使用显式 State<Bool> 存储属性，兼容仅安装 CommandLineTools（无 SwiftUIMacros 插件）的本地编译环境
+    private var _showAboutPopover = State(initialValue: false)
+    private var _copiedWechat = State(initialValue: false)
+    private var _glowBreath = State(initialValue: false)
+    private var _pulseWave = State(initialValue: false)
+
+    private var showAboutPopover: Bool {
+        get { _showAboutPopover.wrappedValue }
+        nonmutating set { _showAboutPopover.wrappedValue = newValue }
+    }
+    private var copiedWechat: Bool {
+        get { _copiedWechat.wrappedValue }
+        nonmutating set { _copiedWechat.wrappedValue = newValue }
+    }
+    private var glowBreath: Bool {
+        get { _glowBreath.wrappedValue }
+        nonmutating set { _glowBreath.wrappedValue = newValue }
+    }
+    private var pulseWave: Bool {
+        get { _pulseWave.wrappedValue }
+        nonmutating set { _pulseWave.wrappedValue = newValue }
+    }
 
     private var activeVisual: Bool {
         model.isMonitoring && model.isWindowVisible
@@ -658,7 +676,7 @@ struct MainView: View {
                 }
                 .buttonStyle(.plain)
                 .help("开发者信息")
-                .popover(isPresented: $showAboutPopover, arrowEdge: .top) {
+                .popover(isPresented: _showAboutPopover.projectedValue, arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
                             Text("开发者信息")
