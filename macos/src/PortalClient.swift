@@ -28,14 +28,27 @@ struct LogoutResult {
     let message: String
 }
 
+struct PortalConfig {
+    var epHttpPort: Int = 803
+    var pageDataEncrypt: Bool = true
+    var encryptionType: Int = 1 // 0 = IP, 1 = secretKey
+    var secretKey: String = "drcom"
+    var programIndex: String = "Ybx2i91796459807"
+    var pageIndex: String = "G2rfQ31796459860"
+    var loginMethod: String = "1"
+    var noFilterAccAndPwd: Bool = true
+    var accountPrefix: Bool = false
+    var accountSuffix: String = ""
+    var registerMode: String = "1"
+    var acLogout: String = "1"
+}
+
 final class CampusPortalClient {
     static let portalHost = "172.16.253.3"
     private static let portalBase = "http://172.16.253.3"
-    private static let portalLoginBase = "http://172.16.253.3:801/eportal/?c=Portal&a=login"
-    private static let portalLogoutBase = "http://172.16.253.3:801/eportal/?c=Portal&a=logout"
-    private static let portalFindMacBase = "http://172.16.253.3:801/eportal/?c=Portal&a=find_mac"
+    private static let legacyLoginBase = "http://172.16.253.3:801/eportal/?c=Portal&a=login"
     private static let selfBase = "http://172.16.254.19:8080/Self"
-    private static let jsVersion = "3.3.2"
+    private static let jsVersion = "4.5.2"
 
     private static let probeHosts = [
         "www.qq.com",
@@ -254,6 +267,104 @@ final class CampusPortalClient {
         return session
     }
 
+    // MARK: - 动态读取新版 ePortal v4.5.2 参数与传输加密配置
+    private static func computeXorKey(_ keyStr: String) -> UInt8 {
+        var ret: UInt8 = 0
+        for b in keyStr.utf8 {
+            ret ^= b
+        }
+        return ret
+    }
+
+    private static func xorHexEncode(_ value: String, key: UInt8) -> String {
+        guard !value.isEmpty else { return "" }
+        let hexChars: [UInt8] = Array("0123456789abcdef".utf8)
+        let bytes = Array(value.utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count * 2)
+        for b in bytes {
+            let x = b ^ key
+            out.append(hexChars[Int(x >> 4)])
+            out.append(hexChars[Int(x & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func toBase64Utf8(_ value: String) -> String {
+        guard !value.isEmpty else { return "" }
+        return Data(value.utf8).base64EncodedString()
+    }
+
+    private static func fetchPortalConfig(clientIp: String) -> PortalConfig {
+        var cfg = PortalConfig()
+
+        // 1. 动态读取 a41.js 中的端口与加密开关
+        let (jsCode, js) = directGetText("\(portalBase)/a41.js", timeout: 4.0)
+        if jsCode == 200 && !js.isEmpty {
+            if let portStr = firstCapture(in: js, pattern: #"var\s+epHTTPPort\s*=\s*['"]?(\d+)['"]?\s*;"#),
+               let portVal = Int(portStr), portVal > 0 && portVal <= 65535 {
+                cfg.epHttpPort = portVal
+            }
+            if let encStr = firstCapture(in: js, pattern: #"var\s+page_data_encrypt\s*=\s*['"]?(\d+)['"]?\s*;"#) {
+                cfg.pageDataEncrypt = (encStr == "1")
+            }
+            if let typeStr = firstCapture(in: js, pattern: #"var\s+encryption_type\s*=\s*['"]?(\d+)['"]?\s*;"#),
+               let typeVal = Int(typeStr) {
+                cfg.encryptionType = typeVal
+            }
+            if let keyStr = firstCapture(in: js, pattern: #"var\s+secret_key\s*=\s*['"]([^'"]*)['"]\s*;"#) {
+                cfg.secretKey = keyStr
+            }
+        }
+
+        // 2. 动态读取 loadConfig 中的方案索引、页面索引与编码参数
+        let cfgUrl = "http://\(portalHost):\(cfg.epHttpPort)/eportal/portal/page/loadConfig"
+            + "?callback=dr1002&program_index=&wlan_vlan_id=0"
+            + "&wlan_user_ip=\(urlEncode(toBase64Utf8(clientIp)))"
+            + "&wlan_user_ipv6=&wlan_user_ssid=&wlan_user_areaid=&wlan_ac_ip=&wlan_ap_mac=000000000000&gw_id="
+            + "&jsVersion=4.X&v=\(Int.random(in: 500...10499))&lang=zh"
+        let (cfgCode, cfgBody) = directGetText(cfgUrl, timeout: 4.0)
+        if cfgCode == 200, let json = firstCapture(in: cfgBody, pattern: #"dr1002\s*\(\s*(\{.*\})\s*\)"#) {
+            let progIdx = jsonValue(json, key: "program_index")
+            let pageIdx = jsonValue(json, key: "page_index")
+            let loginMethod = jsonValue(json, key: "login_method")
+            let noFilter = jsonValue(json, key: "no_filter_accandpwd")
+            let acctPrefix = jsonValue(json, key: "account_prefix")
+            let acctSuffix = jsonValue(json, key: "account_suffix")
+            let regMode = jsonValue(json, key: "register_mode")
+            let acLogout = jsonValue(json, key: "ac_logout")
+
+            if !progIdx.isEmpty { cfg.programIndex = progIdx }
+            if !pageIdx.isEmpty { cfg.pageIndex = pageIdx }
+            if !loginMethod.isEmpty { cfg.loginMethod = loginMethod }
+            if !noFilter.isEmpty { cfg.noFilterAccAndPwd = (noFilter == "1") }
+            if !acctPrefix.isEmpty { cfg.accountPrefix = (acctPrefix == "1") }
+            cfg.accountSuffix = acctSuffix
+            if !regMode.isEmpty { cfg.registerMode = regMode }
+            if !acLogout.isEmpty { cfg.acLogout = acLogout }
+        }
+
+        return cfg
+    }
+
+    private static func buildPortalApiUrl(endpoint: String, data: [(String, String)], cfg: PortalConfig, clientIp: String) -> String {
+        let xorKey: UInt8 = cfg.pageDataEncrypt
+            ? computeXorKey(cfg.encryptionType == 1 ? cfg.secretKey : clientIp)
+            : 0
+        var parts: [String] = []
+        parts.reserveCapacity(data.count + 3)
+        for (k, rawVal) in data {
+            let v = cfg.pageDataEncrypt ? xorHexEncode(rawVal, key: xorKey) : rawVal
+            parts.append("\(urlEncode(k))=\(urlEncode(v))")
+        }
+        if cfg.pageDataEncrypt {
+            parts.append("encrypt=1")
+        }
+        parts.append("v=\(Int.random(in: 500...10499))")
+        parts.append("lang=zh")
+        return "http://\(portalHost):\(cfg.epHttpPort)/eportal/portal/\(endpoint)?\(parts.joined(separator: "&"))"
+    }
+
     // MARK: - 执行校园网 Portal 登录
     static func login(cred: SavedCredential, session: PortalSession) -> LoginResult {
         guard session.reachable, !session.clientIp.isEmpty else {
@@ -261,20 +372,52 @@ final class CampusPortalClient {
                                message: "无法连接到校园网认证服务器 (\(portalHost))。")
         }
 
-        let rand = Int.random(in: 500...10499)
-        let url = "\(portalLoginBase)"
-            + "&callback=dr1003"
-            + "&login_method=1"
-            + "&user_account=\(urlEncode(cred.username))"
-            + "&user_password=\(urlEncode(cred.password))"
-            + "&wlan_user_ip=\(urlEncode(session.clientIp))"
-            + "&wlan_user_ipv6="
-            + "&wlan_user_mac=\(urlEncode(session.clientMac))"
-            + "&wlan_ac_ip=&wlan_ac_name="
-            + "&jsVersion=\(jsVersion)"
-            + "&v=\(rand)"
+        let cfg = fetchPortalConfig(clientIp: session.clientIp)
+        var account = cred.username
+        if cfg.accountPrefix {
+            account = ",0," + account
+        }
+        if !cfg.accountSuffix.isEmpty && !account.lowercased().hasSuffix(cfg.accountSuffix.lowercased()) {
+            account += cfg.accountSuffix
+        }
+        let sendAccount = cfg.noFilterAccAndPwd ? toBase64Utf8(account) : account
+        let sendPassword = cfg.noFilterAccAndPwd ? toBase64Utf8(cred.password) : cred.password
 
-        let (statusCode, body) = directGetText(url, timeout: 6.0)
+        let params: [(String, String)] = [
+            ("callback", "dr1003"),
+            ("login_method", cfg.loginMethod),
+            ("is_base64encode", cfg.noFilterAccAndPwd ? "1" : "0"),
+            ("user_account", sendAccount),
+            ("user_password", sendPassword),
+            ("wlan_user_ip", session.clientIp),
+            ("wlan_user_ipv6", ""),
+            ("wlan_user_mac", session.clientMac),
+            ("wlan_vlan_id", "0"),
+            ("wlan_ac_ip", ""),
+            ("wlan_ac_name", ""),
+            ("authex_enable", ""),
+            ("terminal_type", "1"),
+            ("lang", "zh"),
+            ("jsVersion", jsVersion),
+            ("program_index", cfg.programIndex),
+            ("page_index", cfg.pageIndex)
+        ]
+
+        let url = buildPortalApiUrl(endpoint: "login", data: params, cfg: cfg, clientIp: session.clientIp)
+        var (statusCode, body) = directGetText(url, timeout: 6.0)
+
+        // 仅当新版接口不可用时兜底尝试旧版 801 接口
+        if statusCode == 0 || statusCode == 404 {
+            let legacyUrl = "\(legacyLoginBase)"
+                + "&callback=dr1003&login_method=1"
+                + "&user_account=\(urlEncode(account))"
+                + "&user_password=\(urlEncode(cred.password))"
+                + "&wlan_user_ip=\(urlEncode(session.clientIp))"
+                + "&wlan_user_ipv6=&wlan_user_mac=\(urlEncode(session.clientMac))"
+                + "&wlan_ac_ip=&wlan_ac_name=&jsVersion=3.3.2&v=\(Int.random(in: 500...10499))"
+            (statusCode, body) = directGetText(legacyUrl, timeout: 6.0)
+        }
+
         guard statusCode == 200 else {
             return LoginResult(accepted: false, alreadyOnline: false, isAuthError: false, code: "http_\(statusCode)",
                                message: "认证接口请求失败 (HTTP \(statusCode))。")
@@ -287,7 +430,7 @@ final class CampusPortalClient {
 
         let resultStr = jsonValue(json, key: "result")
         let retCode = jsonValue(json, key: "ret_code")
-        let msgBase64 = jsonValue(json, key: "msg")
+        let rawMsg = jsonValue(json, key: "msg")
         let errcode = jsonValue(json, key: "errcode")
 
         if resultStr == "1" || resultStr.lowercased() == "ok" {
@@ -299,7 +442,7 @@ final class CampusPortalClient {
                                message: "当前 IP (\(session.clientIp)) 已在线。")
         }
 
-        var detail = decodeBase64Gbk(msgBase64)
+        var detail = decodePortalMessage(rawMsg)
         if detail.isEmpty { detail = errcode }
 
         var hint: String
@@ -380,17 +523,29 @@ final class CampusPortalClient {
             }
         }
 
-        // 补充调用 ePortal RADIUS 注销
+        // 补充调用新版 ePortal 注销接口
         if !targetIp.isEmpty {
-            let realMac = findOnlineMacFromPortal(username: cred.username, clientIp: targetIp) ?? session.clientMac
+            let cfg = fetchPortalConfig(clientIp: targetIp)
+            let realMac = session.clientMac.isEmpty ? "000000000000" : session.clientMac
             for mode in [1, 0] {
-                let url = "\(portalLogoutBase)&callback=dr1006&login_method=1"
-                    + "&user_account=\(urlEncode(cred.username))"
-                    + "&user_password=\(urlEncode(cred.password))"
-                    + "&ac_logout=\(mode)&register_mode=1"
-                    + "&wlan_user_ip=\(urlEncode(targetIp))&wlan_user_ipv6=&wlan_vlan_id=0"
-                    + "&wlan_user_mac=\(urlEncode(realMac))&wlan_ac_ip=&wlan_ac_name="
-                    + "&jsVersion=\(jsVersion)&v=\(Int.random(in: 500...10499))"
+                let params: [(String, String)] = [
+                    ("callback", "dr1006"),
+                    ("login_method", cfg.loginMethod),
+                    ("user_account", cred.username),
+                    ("user_password", cred.password),
+                    ("ac_logout", String(mode)),
+                    ("register_mode", cfg.registerMode),
+                    ("wlan_user_ip", targetIp),
+                    ("wlan_user_ipv6", ""),
+                    ("wlan_vlan_id", "0"),
+                    ("wlan_user_mac", realMac),
+                    ("wlan_ac_ip", ""),
+                    ("wlan_ac_name", ""),
+                    ("jsVersion", jsVersion),
+                    ("program_index", cfg.programIndex),
+                    ("page_index", cfg.pageIndex)
+                ]
+                let url = buildPortalApiUrl(endpoint: "logout", data: params, cfg: cfg, clientIp: targetIp)
                 _ = directGetText(url, timeout: 4.0)
             }
         }
@@ -421,20 +576,6 @@ final class CampusPortalClient {
                             message: "未在自助服务在线列表中找到本机 IP（\(targetIp.isEmpty ? "未知" : targetIp)）。")
     }
 
-    private static func findOnlineMacFromPortal(username: String, clientIp: String) -> String? {
-        let url = "\(portalFindMacBase)&callback=dr1004&user_account=\(urlEncode(username))&login_method=1&find_mac=0"
-            + "&wlan_user_ip=\(urlEncode(clientIp))&jsVersion=\(jsVersion)&v=\(Int.random(in: 500...10499))"
-        let (code, body) = directGetText(url, timeout: 4.0)
-        guard code == 200, let json = firstCapture(in: body, pattern: #"dr1004\s*\(\s*(\{.*\})\s*\)"#) else { return nil }
-        for item in allMatches(in: json, pattern: #"\{[^{}]+\}"#) {
-            if jsonValue(item, key: "online_ip").caseInsensitiveCompare(clientIp) == .orderedSame {
-                let mac = jsonValue(item, key: "online_mac").replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "")
-                if matches(mac, pattern: "^[a-fA-F0-9]{12}$") { return mac }
-            }
-        }
-        return nil
-    }
-
     // MARK: - 工具函数
     private static func urlEncode(_ s: String) -> String {
         var allowed = CharacterSet.alphanumerics
@@ -447,10 +588,17 @@ final class CampusPortalClient {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func decodeBase64Gbk(_ input: String) -> String {
+    private static func decodePortalMessage(_ input: String) -> String {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let data = Data(base64Encoded: trimmed) else { return "" }
-        return decodeBody(data).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        // 新版 ePortal v4.5.2 直接返回明文 UTF-8 中文；仅当是纯 ASCII Base64 时尝试解码
+        let isAsciiOnly = trimmed.unicodeScalars.allSatisfy { $0.value <= 127 }
+        if isAsciiOnly && (trimmed.count % 4) == 0 && matches(trimmed, pattern: "^[A-Za-z0-9+/]+={0,2}$"),
+           let data = Data(base64Encoded: trimmed) {
+            let decoded = decodeBody(data).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !decoded.isEmpty { return decoded }
+        }
+        return trimmed
     }
 
     private static func isValidIPv4(_ ip: String) -> Bool {

@@ -492,15 +492,29 @@ namespace CampusWifiApp
         }
     }
 
+    internal sealed class PortalConfig
+    {
+        public int EpHttpPort = 803;
+        public bool PageDataEncrypt = true;
+        public int EncryptionType = 1; // 0 = IP, 1 = SecretKey
+        public string SecretKey = "drcom";
+        public string ProgramIndex = "Ybx2i91796459807";
+        public string PageIndex = "G2rfQ31796459860";
+        public string LoginMethod = "1";
+        public bool NoFilterAccAndPwd = true;
+        public bool AccountPrefix = false;
+        public string AccountSuffix = "";
+        public string RegisterMode = "1";
+        public string AcLogout = "1";
+    }
+
     internal static class CampusPortalClient
     {
         private const string PortalHost = "172.16.253.3";
         private const string PortalBase = "http://172.16.253.3";
-        private const string PortalLoginBase = "http://172.16.253.3:801/eportal/?c=Portal&a=login";
-        private const string PortalLogoutBase = "http://172.16.253.3:801/eportal/?c=Portal&a=logout";
-        private const string PortalFindMacBase = "http://172.16.253.3:801/eportal/?c=Portal&a=find_mac";
+        private const string LegacyLoginBase = "http://172.16.253.3:801/eportal/?c=Portal&a=login";
         private const string SelfBase = "http://172.16.254.19:8080/Self";
-        private const string JsVersion = "3.3.2";
+        private const string JsVersion = "4.5.2";
 
         // 严格使用 IPv4 探测非白名单公网 HTTPS 跳转，彻底杜绝校园网免费 IPv6 或系统白名单导致的“假在线”误判
         private static readonly string[] ProbeHosts = new string[]
@@ -517,6 +531,150 @@ namespace CampusWifiApp
         private static int NextRandom()
         {
             lock (Rng) { return Rng.Next(500, 10500); }
+        }
+
+        private static int ComputeXorKey(string keyStr)
+        {
+            int ret = 0;
+            if (!string.IsNullOrEmpty(keyStr))
+            {
+                for (int i = 0; i < keyStr.Length; i++)
+                {
+                    ret ^= (int)keyStr[i];
+                }
+            }
+            return ret;
+        }
+
+        private static string XorHexEncode(string value, int key)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            StringBuilder sb = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                sb.Append(((bytes[i] ^ key) & 0xFF).ToString("x2"));
+            }
+            return sb.ToString();
+        }
+
+        private static string ToBase64Utf8(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+        }
+
+        private static PortalConfig FetchPortalConfig(string clientIp)
+        {
+            PortalConfig cfg = new PortalConfig();
+
+            // 1. 动态读取 a41.js 中的端口与传输加密参数，防止后台再次调整端口或密钥
+            try
+            {
+                int code;
+                string js = DirectGetText(PortalBase + "/a41.js", 4000, out code);
+                if (code == 200 && !string.IsNullOrEmpty(js))
+                {
+                    Match mPort = Regex.Match(js, @"var\s+epHTTPPort\s*=\s*['""]?(\d+)['""]?\s*;");
+                    int portVal;
+                    if (mPort.Success && int.TryParse(mPort.Groups[1].Value, out portVal) && portVal > 0 && portVal <= 65535)
+                    {
+                        cfg.EpHttpPort = portVal;
+                    }
+
+                    Match mEnc = Regex.Match(js, @"var\s+page_data_encrypt\s*=\s*['""]?(\d+)['""]?\s*;");
+                    if (mEnc.Success) cfg.PageDataEncrypt = (mEnc.Groups[1].Value == "1");
+
+                    Match mType = Regex.Match(js, @"var\s+encryption_type\s*=\s*['""]?(\d+)['""]?\s*;");
+                    int encTypeVal;
+                    if (mType.Success && int.TryParse(mType.Groups[1].Value, out encTypeVal))
+                    {
+                        cfg.EncryptionType = encTypeVal;
+                    }
+
+                    Match mKey = Regex.Match(js, @"var\s+secret_key\s*=\s*['""]([^'""]*)['""]\s*;");
+                    if (mKey.Success) cfg.SecretKey = mKey.Groups[1].Value;
+                }
+            }
+            catch
+            {
+            }
+
+            // 2. 动态读取 loadConfig 中的方案索引、页面索引与账号编码标志
+            try
+            {
+                int code;
+                string cfgUrl = "http://" + PortalHost + ":" + cfg.EpHttpPort +
+                    "/eportal/portal/page/loadConfig?callback=dr1002" +
+                    "&program_index=&wlan_vlan_id=0" +
+                    "&wlan_user_ip=" + Uri.EscapeDataString(ToBase64Utf8(clientIp ?? "")) +
+                    "&wlan_user_ipv6=&wlan_user_ssid=&wlan_user_areaid=&wlan_ac_ip=&wlan_ap_mac=000000000000&gw_id=" +
+                    "&jsVersion=4.X&v=" + NextRandom() + "&lang=zh";
+                string body = DirectGetText(cfgUrl, 4000, out code);
+                if (code == 200)
+                {
+                    Match m = Regex.Match(body, @"dr1002\s*\(\s*(\{.*\})\s*\)", RegexOptions.Singleline);
+                    if (m.Success)
+                    {
+                        string json = m.Groups[1].Value;
+                        string progIdx = JsonValue(json, "program_index");
+                        string pageIdx = JsonValue(json, "page_index");
+                        string loginMethod = JsonValue(json, "login_method");
+                        string noFilter = JsonValue(json, "no_filter_accandpwd");
+                        string acctPrefix = JsonValue(json, "account_prefix");
+                        string acctSuffix = JsonValue(json, "account_suffix");
+                        string regMode = JsonValue(json, "register_mode");
+                        string acLogout = JsonValue(json, "ac_logout");
+
+                        if (!string.IsNullOrEmpty(progIdx)) cfg.ProgramIndex = progIdx;
+                        if (!string.IsNullOrEmpty(pageIdx)) cfg.PageIndex = pageIdx;
+                        if (!string.IsNullOrEmpty(loginMethod)) cfg.LoginMethod = loginMethod;
+                        if (!string.IsNullOrEmpty(noFilter)) cfg.NoFilterAccAndPwd = (noFilter == "1");
+                        if (!string.IsNullOrEmpty(acctPrefix)) cfg.AccountPrefix = (acctPrefix == "1");
+                        cfg.AccountSuffix = acctSuffix ?? "";
+                        if (!string.IsNullOrEmpty(regMode)) cfg.RegisterMode = regMode;
+                        if (!string.IsNullOrEmpty(acLogout)) cfg.AcLogout = acLogout;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return cfg;
+        }
+
+        private static string BuildPortalApiUrl(string endpoint, List<KeyValuePair<string, string>> data, PortalConfig cfg, string clientIp)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("http://").Append(PortalHost).Append(":").Append(cfg.EpHttpPort).Append("/eportal/portal/").Append(endpoint).Append("?");
+
+            int xorKey = 0;
+            if (cfg.PageDataEncrypt)
+            {
+                string keySeed = (cfg.EncryptionType == 1) ? cfg.SecretKey : (clientIp ?? "");
+                xorKey = ComputeXorKey(keySeed);
+            }
+
+            for (int i = 0; i < data.Count; i++)
+            {
+                if (i > 0) sb.Append('&');
+                string k = data[i].Key;
+                string v = data[i].Value ?? "";
+                if (cfg.PageDataEncrypt)
+                {
+                    v = XorHexEncode(v, xorKey);
+                }
+                sb.Append(Uri.EscapeDataString(k)).Append('=').Append(Uri.EscapeDataString(v));
+            }
+
+            if (cfg.PageDataEncrypt)
+            {
+                sb.Append("&encrypt=1");
+            }
+            sb.Append("&v=").Append(NextRandom());
+            sb.Append("&lang=zh");
+            return sb.ToString();
         }
 
         private static string DirectGetText(string url, int timeoutMs, out int statusCode)
@@ -709,24 +867,72 @@ namespace CampusWifiApp
                 };
             }
 
-            StringBuilder sb = new StringBuilder();
-            sb.Append(PortalLoginBase);
-            sb.Append("&callback=dr1003");
-            sb.Append("&login_method=1");
-            sb.Append("&user_account=").Append(Uri.EscapeDataString(cred.Username));
-            sb.Append("&user_password=").Append(Uri.EscapeDataString(cred.Password));
-            sb.Append("&wlan_user_ip=").Append(Uri.EscapeDataString(session.ClientIp));
-            sb.Append("&wlan_user_ipv6=");
-            sb.Append("&wlan_user_mac=").Append(Uri.EscapeDataString(session.ClientMac ?? "000000000000"));
-            sb.Append("&wlan_ac_ip=");
-            sb.Append("&wlan_ac_name=");
-            sb.Append("&jsVersion=").Append(JsVersion);
-            sb.Append("&v=").Append(NextRandom());
+            PortalConfig cfg = FetchPortalConfig(session.ClientIp);
+            string account = cred.Username ?? "";
+            if (cfg.AccountPrefix)
+            {
+                account = ",0," + account;
+            }
+            if (!string.IsNullOrEmpty(cfg.AccountSuffix) && !account.EndsWith(cfg.AccountSuffix, StringComparison.OrdinalIgnoreCase))
+            {
+                account = account + cfg.AccountSuffix;
+            }
+            string password = cred.Password ?? "";
+
+            string sendAccount = cfg.NoFilterAccAndPwd ? ToBase64Utf8(account) : account;
+            string sendPassword = cfg.NoFilterAccAndPwd ? ToBase64Utf8(password) : password;
+
+            List<KeyValuePair<string, string>> data = new List<KeyValuePair<string, string>>();
+            data.Add(new KeyValuePair<string, string>("callback", "dr1003"));
+            data.Add(new KeyValuePair<string, string>("login_method", cfg.LoginMethod));
+            data.Add(new KeyValuePair<string, string>("is_base64encode", cfg.NoFilterAccAndPwd ? "1" : "0"));
+            data.Add(new KeyValuePair<string, string>("user_account", sendAccount));
+            data.Add(new KeyValuePair<string, string>("user_password", sendPassword));
+            data.Add(new KeyValuePair<string, string>("wlan_user_ip", session.ClientIp));
+            data.Add(new KeyValuePair<string, string>("wlan_user_ipv6", ""));
+            data.Add(new KeyValuePair<string, string>("wlan_user_mac", session.ClientMac ?? "000000000000"));
+            data.Add(new KeyValuePair<string, string>("wlan_vlan_id", "0"));
+            data.Add(new KeyValuePair<string, string>("wlan_ac_ip", ""));
+            data.Add(new KeyValuePair<string, string>("wlan_ac_name", ""));
+            data.Add(new KeyValuePair<string, string>("authex_enable", ""));
+            data.Add(new KeyValuePair<string, string>("terminal_type", "1"));
+            data.Add(new KeyValuePair<string, string>("lang", "zh"));
+            data.Add(new KeyValuePair<string, string>("jsVersion", JsVersion));
+            data.Add(new KeyValuePair<string, string>("program_index", cfg.ProgramIndex));
+            data.Add(new KeyValuePair<string, string>("page_index", cfg.PageIndex));
+
+            string loginUrl = BuildPortalApiUrl("login", data, cfg, session.ClientIp);
 
             try
             {
-                int statusCode;
-                string body = DirectGetText(sb.ToString(), 6000, out statusCode);
+                int statusCode = 0;
+                string body = "";
+                try
+                {
+                    body = DirectGetText(loginUrl, 6000, out statusCode);
+                }
+                catch (WebException wex)
+                {
+                    HttpWebResponse errResp = wex.Response as HttpWebResponse;
+                    if (errResp != null)
+                    {
+                        statusCode = (int)errResp.StatusCode;
+                        try { errResp.Close(); } catch { }
+                    }
+                    // 仅当新版接口不可用时兜底尝试旧版 801 接口
+                    if (statusCode == 0 || statusCode == 404)
+                    {
+                        string legacyUrl = LegacyLoginBase +
+                            "&callback=dr1003&login_method=1" +
+                            "&user_account=" + Uri.EscapeDataString(account) +
+                            "&user_password=" + Uri.EscapeDataString(password) +
+                            "&wlan_user_ip=" + Uri.EscapeDataString(session.ClientIp) +
+                            "&wlan_user_ipv6=&wlan_user_mac=" + Uri.EscapeDataString(session.ClientMac ?? "000000000000") +
+                            "&wlan_ac_ip=&wlan_ac_name=&jsVersion=3.3.2&v=" + NextRandom();
+                        body = DirectGetText(legacyUrl, 6000, out statusCode);
+                    }
+                }
+
                 if (statusCode != 200)
                 {
                     return new LoginResult
@@ -751,7 +957,7 @@ namespace CampusWifiApp
                 string json = m.Groups[1].Value;
                 string resultStr = JsonValue(json, "result");
                 string retCode = JsonValue(json, "ret_code");
-                string msgBase64 = JsonValue(json, "msg");
+                string rawMsg = JsonValue(json, "msg");
                 string errcode = JsonValue(json, "errcode");
 
                 if (resultStr == "1" || string.Equals(resultStr, "ok", StringComparison.OrdinalIgnoreCase))
@@ -775,7 +981,7 @@ namespace CampusWifiApp
                     };
                 }
 
-                string detail = DecodeBase64Gbk(msgBase64);
+                string detail = DecodePortalMessage(rawMsg);
                 if (string.IsNullOrEmpty(detail)) detail = errcode;
 
                 string hint;
@@ -830,18 +1036,31 @@ namespace CampusWifiApp
             return string.Equals(JsonValue(json, key), "true", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static string DecodeBase64Gbk(string input)
+        private static string DecodePortalMessage(string input)
         {
             if (string.IsNullOrWhiteSpace(input)) return "";
-            try
+            string trimmed = input.Trim();
+            // 新版 ePortal v4.5.2 直接返回明文 UTF-8 中文消息；仅当看起来是纯 Base64 字符串时尝试解码
+            bool hasNonAscii = false;
+            for (int i = 0; i < trimmed.Length; i++)
             {
-                byte[] raw = Convert.FromBase64String(input);
-                return Gbk.GetString(raw).Trim();
+                if (trimmed[i] > 127) { hasNonAscii = true; break; }
             }
-            catch
+            if (!hasNonAscii && (trimmed.Length % 4) == 0 && Regex.IsMatch(trimmed, @"^[A-Za-z0-9+/]+={0,2}$"))
             {
-                return "";
+                try
+                {
+                    byte[] raw = Convert.FromBase64String(trimmed);
+                    string decoded;
+                    try { decoded = Utf8Strict.GetString(raw).Trim(); }
+                    catch { decoded = Gbk.GetString(raw).Trim(); }
+                    if (!string.IsNullOrEmpty(decoded)) return decoded;
+                }
+                catch
+                {
+                }
             }
+            return trimmed;
         }
 
         private static string ComputeMd5Hex(string text)
@@ -894,43 +1113,6 @@ namespace CampusWifiApp
                     }
                 }
             }
-        }
-
-        private static string FindOnlineMacFromPortal(string username, string clientIp)
-        {
-            try
-            {
-                int code;
-                string url = PortalFindMacBase +
-                    "&callback=dr1004" +
-                    "&user_account=" + Uri.EscapeDataString(username) +
-                    "&login_method=1&find_mac=0" +
-                    "&wlan_user_ip=" + Uri.EscapeDataString(clientIp) +
-                    "&jsVersion=" + JsVersion +
-                    "&v=" + NextRandom();
-                string body = DirectGetText(url, 4000, out code);
-                if (code == 200)
-                {
-                    Match m = Regex.Match(body, @"dr1004\s*\(\s*(\{.*\})\s*\)", RegexOptions.Singleline);
-                    if (m.Success)
-                    {
-                        MatchCollection objs = Regex.Matches(m.Groups[1].Value, @"\{[^{}]+\}");
-                        for (int i = 0; i < objs.Count; i++)
-                        {
-                            string item = objs[i].Value;
-                            if (string.Equals(JsonValue(item, "online_ip"), clientIp, StringComparison.OrdinalIgnoreCase))
-                            {
-                                string mac = JsonValue(item, "online_mac").Replace(":", "").Replace("-", "");
-                                if (Regex.IsMatch(mac, "^[a-fA-F0-9]{12}$")) return mac;
-                            }
-                        }
-                    }
-                }
-            }
-            catch
-            {
-            }
-            return "";
         }
 
         public static LogoutResult LogoutThisDevice(SavedCredential cred, PortalSession session)
@@ -1010,14 +1192,11 @@ namespace CampusWifiApp
                 }
             }
 
-            // 2. 补充调用 ePortal RADIUS 注销接口（ac_logout=1）与标准注销
+            // 2. 补充调用新版 ePortal 注销接口（ac_logout=1/0）
             if (!string.IsNullOrEmpty(targetIp))
             {
-                string realMac = (cred != null) ? FindOnlineMacFromPortal(cred.Username, targetIp) : "";
-                if (string.IsNullOrEmpty(realMac))
-                {
-                    realMac = (session != null && !string.IsNullOrEmpty(session.ClientMac)) ? session.ClientMac : "000000000000";
-                }
+                PortalConfig cfg = FetchPortalConfig(targetIp);
+                string realMac = (session != null && !string.IsNullOrEmpty(session.ClientMac)) ? session.ClientMac : "000000000000";
                 string acct = (cred != null && !string.IsNullOrEmpty(cred.Username)) ? cred.Username : "drcom";
                 string pwd = (cred != null && !string.IsNullOrEmpty(cred.Password)) ? cred.Password : "123";
 
@@ -1026,21 +1205,25 @@ namespace CampusWifiApp
                 {
                     try
                     {
+                        List<KeyValuePair<string, string>> data = new List<KeyValuePair<string, string>>();
+                        data.Add(new KeyValuePair<string, string>("callback", "dr1006"));
+                        data.Add(new KeyValuePair<string, string>("login_method", cfg.LoginMethod));
+                        data.Add(new KeyValuePair<string, string>("user_account", acct));
+                        data.Add(new KeyValuePair<string, string>("user_password", pwd));
+                        data.Add(new KeyValuePair<string, string>("ac_logout", modes[i].ToString()));
+                        data.Add(new KeyValuePair<string, string>("register_mode", cfg.RegisterMode));
+                        data.Add(new KeyValuePair<string, string>("wlan_user_ip", targetIp));
+                        data.Add(new KeyValuePair<string, string>("wlan_user_ipv6", ""));
+                        data.Add(new KeyValuePair<string, string>("wlan_vlan_id", "0"));
+                        data.Add(new KeyValuePair<string, string>("wlan_user_mac", realMac));
+                        data.Add(new KeyValuePair<string, string>("wlan_ac_ip", ""));
+                        data.Add(new KeyValuePair<string, string>("wlan_ac_name", ""));
+                        data.Add(new KeyValuePair<string, string>("jsVersion", JsVersion));
+                        data.Add(new KeyValuePair<string, string>("program_index", cfg.ProgramIndex));
+                        data.Add(new KeyValuePair<string, string>("page_index", cfg.PageIndex));
+
+                        string url = BuildPortalApiUrl("logout", data, cfg, targetIp);
                         int statusCode;
-                        string url = PortalLogoutBase +
-                            "&callback=dr1006" +
-                            "&login_method=1" +
-                            "&user_account=" + Uri.EscapeDataString(acct) +
-                            "&user_password=" + Uri.EscapeDataString(pwd) +
-                            "&ac_logout=" + modes[i] +
-                            "&register_mode=1" +
-                            "&wlan_user_ip=" + Uri.EscapeDataString(targetIp) +
-                            "&wlan_user_ipv6=" +
-                            "&wlan_vlan_id=0" +
-                            "&wlan_user_mac=" + Uri.EscapeDataString(realMac) +
-                            "&wlan_ac_ip=&wlan_ac_name=" +
-                            "&jsVersion=" + JsVersion +
-                            "&v=" + NextRandom();
                         DirectGetText(url, 4000, out statusCode);
                     }
                     catch
