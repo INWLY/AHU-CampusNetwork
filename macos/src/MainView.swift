@@ -118,7 +118,6 @@ struct OrbitParticlesOverlay: View {
                         ctx.fill(Path(ellipseIn: coreRect), with: .color(p.color))
                     }
                 }
-                .drawingGroup()
                 .allowsHitTesting(false)
             }
         }

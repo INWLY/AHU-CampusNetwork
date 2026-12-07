@@ -106,33 +106,35 @@ enum AppStorage {
     }
 
     private static func pruneLocked() {
-        ensureDir()
-        let todayStr = dayFmt.string(from: Date())
-        lastPruneDay = todayStr
-        guard FileManager.default.fileExists(atPath: logURL.path),
-              let content = try? String(contentsOf: logURL, encoding: .utf8) else { return }
+        autoreleasepool {
+            ensureDir()
+            let todayStr = dayFmt.string(from: Date())
+            lastPruneDay = todayStr
+            guard FileManager.default.fileExists(atPath: logURL.path),
+                  let content = try? String(contentsOf: logURL, encoding: .utf8) else { return }
 
-        let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: Date())) ?? Date()
-        let lines = content.components(separatedBy: .newlines)
-        var kept: [String] = []
-        var changed = false
+            let cutoff = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+            let lines = content.components(separatedBy: .newlines)
+            var kept: [String] = []
+            var changed = false
 
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { changed = true; continue }
-            if trimmed.count >= 10, let d = dayFmt.date(from: String(trimmed.prefix(10))) {
-                if d >= cutoff { kept.append(trimmed) } else { changed = true }
-            } else {
-                kept.append(trimmed)
+            for line in lines {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty { changed = true; continue }
+                if trimmed.count >= 10, let d = dayFmt.date(from: String(trimmed.prefix(10))) {
+                    if d >= cutoff { kept.append(trimmed) } else { changed = true }
+                } else {
+                    kept.append(trimmed)
+                }
             }
-        }
-        if kept.count > 2000 {
-            kept.removeFirst(kept.count - 2000)
-            changed = true
-        }
-        if changed {
-            let out = kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")
-            try? out.write(to: logURL, atomically: true, encoding: .utf8)
+            if kept.count > 2000 {
+                kept.removeFirst(kept.count - 2000)
+                changed = true
+            }
+            if changed {
+                let out = kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")
+                try? out.write(to: logURL, atomically: true, encoding: .utf8)
+            }
         }
     }
 
@@ -140,20 +142,22 @@ enum AppStorage {
         let ts = fullFmt.string(from: Date())
         let line = "\(ts) \(message)\n"
         logQueue.sync {
-            ensureDir()
-            let todayStr = dayFmt.string(from: Date())
-            if lastPruneDay != todayStr {
-                pruneLocked()
-            }
-            if FileManager.default.fileExists(atPath: logURL.path),
-               let handle = try? FileHandle(forWritingTo: logURL) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                if let data = line.data(using: .utf8) {
-                    try? handle.write(contentsOf: data)
+            autoreleasepool {
+                ensureDir()
+                let todayStr = dayFmt.string(from: Date())
+                if lastPruneDay != todayStr {
+                    pruneLocked()
                 }
-            } else {
-                try? line.write(to: logURL, atomically: true, encoding: .utf8)
+                if FileManager.default.fileExists(atPath: logURL.path),
+                   let handle = try? FileHandle(forWritingTo: logURL) {
+                    defer { try? handle.close() }
+                    _ = try? handle.seekToEnd()
+                    if let data = line.data(using: .utf8) {
+                        try? handle.write(contentsOf: data)
+                    }
+                } else {
+                    try? line.write(to: logURL, atomically: true, encoding: .utf8)
+                }
             }
         }
         return (ts, message)

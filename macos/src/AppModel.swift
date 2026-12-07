@@ -46,11 +46,22 @@ final class AppModel: ObservableObject {
     private var lastCheckTime: Date?
     private var credentialsUpdated: Bool = false
     private var monitorStopFlag: Bool = false
+    private var monitorGeneration: UInt64 = 0
+    private var currentIntervalSeconds: Int = 10
+    private var wakePending: Bool = false
+    private var networkChangedFlag: Bool = false
+    private var windowVisibleAtomic: Bool = true
     private let monitorLock = NSLock()
     private let wakeSem = DispatchSemaphore(value: 0)
     private var pathMonitor: NWPathMonitor?
     private let netQueue = DispatchQueue(label: "com.inwly.CampusNetwork.netpath")
     private var suppressAutostartSideEffect = false
+
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 
     init() {
         loadInitialState()
@@ -63,6 +74,9 @@ final class AppModel: ObservableObject {
 
     private func loadInitialState() {
         intervalSeconds = AppStorage.loadIntervalSeconds()
+        monitorLock.lock()
+        currentIntervalSeconds = intervalSeconds
+        monitorLock.unlock()
 
         if let cred = AppStorage.loadCredential() {
             username = cred.username
@@ -93,17 +107,84 @@ final class AppModel: ObservableObject {
     private func startNetworkPathMonitor() {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] _ in
-            guard let self = self, self.isMonitoring else { return }
-            self.wakeSem.signal()
+            guard let self = self else { return }
+            self.monitorLock.lock()
+            let active = !self.monitorStopFlag && self.monitorGeneration > 0
+            if active {
+                self.networkChangedFlag = true
+            }
+            self.monitorLock.unlock()
+            if active {
+                self.signalWake()
+            }
         }
         monitor.start(queue: netQueue)
         self.pathMonitor = monitor
     }
 
+    func setWindowVisible(_ visible: Bool) {
+        monitorLock.lock()
+        windowVisibleAtomic = visible
+        monitorLock.unlock()
+        if isWindowVisible != visible {
+            isWindowVisible = visible
+        }
+    }
+
+    private func isWindowVisibleNow() -> Bool {
+        monitorLock.lock()
+        defer { monitorLock.unlock() }
+        return windowVisibleAtomic
+    }
+
+    private func signalWake() {
+        monitorLock.lock()
+        let shouldSignal = !wakePending
+        wakePending = true
+        monitorLock.unlock()
+        if shouldSignal {
+            wakeSem.signal()
+        }
+    }
+
+    private func waitWake(seconds: Double) -> Bool {
+        let res = wakeSem.wait(timeout: .now() + seconds)
+        monitorLock.lock()
+        wakePending = false
+        monitorLock.unlock()
+        return res == .success
+    }
+
+    private func consumeNetworkChanged() -> Bool {
+        monitorLock.lock()
+        let changed = networkChangedFlag
+        networkChangedFlag = false
+        monitorLock.unlock()
+        return changed
+    }
+
+    private func recordLastCheckTime(_ date: Date) {
+        monitorLock.lock()
+        lastCheckTime = date
+        monitorLock.unlock()
+    }
+
+    private func readLastCheckTime() -> Date? {
+        monitorLock.lock()
+        defer { monitorLock.unlock() }
+        return lastCheckTime
+    }
+
+    private func readIntervalSeconds() -> Int {
+        monitorLock.lock()
+        defer { monitorLock.unlock() }
+        return currentIntervalSeconds
+    }
+
     func onAppLaunched(startInTray: Bool) {
         if startInTray {
             if AppStorage.loadCredential() != nil {
-                isWindowVisible = false
+                setWindowVisible(false)
                 startMonitoring()
             } else {
                 appendLog("开机自启已运行，但尚未配置账号，请先保存账号。")
@@ -115,6 +196,9 @@ final class AppModel: ObservableObject {
 
     func updateInterval(_ newSeconds: Int) {
         intervalSeconds = newSeconds
+        monitorLock.lock()
+        currentIntervalSeconds = newSeconds
+        monitorLock.unlock()
         AppStorage.saveIntervalSeconds(newSeconds)
         refreshMetaText()
     }
@@ -135,13 +219,15 @@ final class AppModel: ObservableObject {
             try AppStorage.saveCredential(username: u, password: p)
             username = u
             hasSavedCredential = true
+            monitorLock.lock()
             credentialsUpdated = true
+            monitorLock.unlock()
             if showToast {
                 saveHint = "✓ 已加密保存"
                 appendLog("已加密保存校园网账号：\(u)")
             }
             if isMonitoring {
-                wakeSem.signal()
+                signalWake()
             }
             return true
         } catch {
@@ -184,6 +270,10 @@ final class AppModel: ObservableObject {
         guard !isMonitoring else { return }
         monitorLock.lock()
         monitorStopFlag = false
+        monitorGeneration &+= 1
+        let gen = monitorGeneration
+        networkChangedFlag = true
+        wakePending = false
         monitorLock.unlock()
 
         isMonitoring = true
@@ -195,7 +285,7 @@ final class AppModel: ObservableObject {
         onTrayStateChanged?()
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.monitorLoop()
+            self?.monitorLoop(generation: gen)
         }
     }
 
@@ -203,8 +293,9 @@ final class AppModel: ObservableObject {
         guard isMonitoring else { return }
         monitorLock.lock()
         monitorStopFlag = true
+        monitorGeneration &+= 1
         monitorLock.unlock()
-        wakeSem.signal()
+        signalWake()
 
         isMonitoring = false
         if logAndUpdateUI {
@@ -215,10 +306,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func isMonitorStopped() -> Bool {
+    private func isMonitorActive(generation: UInt64) -> Bool {
         monitorLock.lock()
         defer { monitorLock.unlock() }
-        return monitorStopFlag
+        return !monitorStopFlag && monitorGeneration == generation
     }
 
     private func runInitialProbe() {
@@ -242,7 +333,7 @@ final class AppModel: ObservableObject {
                     self.statusTitle = "未连接校园网"
                     self.statusSub = "未检测到校园网网关 (172.16.253.3)，请检查网线连接"
                 }
-                self.lastCheckTime = Date()
+                self.recordLastCheckTime(Date())
                 self.refreshMetaText()
                 self.onTrayStateChanged?()
             }
@@ -304,7 +395,7 @@ final class AppModel: ObservableObject {
                     self.alertMessage = "检测到当前未联网，请先在下方填写并保存校园网账号密码。"
                 }
 
-                self.lastCheckTime = Date()
+                self.recordLastCheckTime(Date())
                 self.refreshMetaText()
                 self.onTrayStateChanged?()
             }
@@ -356,115 +447,161 @@ final class AppModel: ObservableObject {
                     self.statusTitle = "注销未生效"
                     self.statusSub = res.message
                 }
-                self.lastCheckTime = Date()
+                self.recordLastCheckTime(Date())
                 self.refreshMetaText()
                 self.onTrayStateChanged?()
             }
         }
     }
 
-    private func monitorLoop() {
+    private func monitorLoop(generation: UInt64) {
         var wasOnline: Bool? = nil
         var authBackoffUntil = Date.distantPast
         var consecutiveAuthErrors = 0
+        var cachedSession = PortalSession()
+        var lastPushedState: VisualState? = nil
+        var lastPushedTitle: String = ""
+        var lastPushedSub: String = ""
 
-        while !isMonitorStopped() {
-            let session = CampusPortalClient.getSession()
-            let online = CampusPortalClient.testInternetOnline()
-
-            if session.reachable {
-                DispatchQueue.main.async { self.lastKnownIp = session.clientIp }
+        func pushStatusIfChanged(_ state: VisualState, title: String, sub: String) {
+            if lastPushedState == state && lastPushedTitle == title && lastPushedSub == sub {
+                return
             }
+            lastPushedState = state
+            lastPushedTitle = title
+            lastPushedSub = sub
+            updateStatusAsync(state, title: title, sub: sub)
+        }
 
-            if online {
-                consecutiveAuthErrors = 0
-                authBackoffUntil = Date.distantPast
-                if wasOnline == false {
-                    appendLogAsync("网络已恢复在线（IP: \(session.clientIp)）。")
-                } else if wasOnline == nil {
-                    let tag = session.clientIp.isEmpty ? "外网可达" : session.clientIp
-                    appendLogAsync("初始巡检：网络正常在线（IP: \(tag)）。")
-                }
-                wasOnline = true
-                let sub = session.clientIp.isEmpty ? "外网连通正常" : "校园网在线 · 本机 IP \(session.clientIp)"
-                updateStatusAsync(.online, title: "网络正常", sub: sub)
-            } else {
-                // 1.5 秒快速复核，避免单包抖动误触发
-                if wakeSem.wait(timeout: .now() + 1.5) == .success && isMonitorStopped() { break }
-                if isMonitorStopped() { break }
+        while isMonitorActive(generation: generation) {
+            autoreleasepool {
+                let netChanged = consumeNetworkChanged()
+                let online = CampusPortalClient.testInternetOnline()
 
-                if CampusPortalClient.testInternetOnline() {
-                    wasOnline = true
-                    let sub = session.clientIp.isEmpty ? "外网连通正常" : "校园网在线 · 本机 IP \(session.clientIp)"
-                    updateStatusAsync(.online, title: "网络正常", sub: sub)
-                } else if !session.reachable {
-                    if wasOnline != false {
-                        appendLogAsync("检测到网络断开且无法访问认证网关 (172.16.253.3)，等待网卡恢复...")
-                    }
-                    wasOnline = false
-                    updateStatusAsync(.warning, title: "网络断开", sub: "暂无法连接 172.16.253.3，网卡恢复后将自动登录")
-                } else {
-                    if wasOnline != false {
-                        appendLogAsync("检测到校园网掉线（IP: \(session.clientIp)），正在自动重连...")
-                    }
-                    wasOnline = false
-
-                    if credentialsUpdated {
-                        credentialsUpdated = false
-                        consecutiveAuthErrors = 0
-                        authBackoffUntil = Date.distantPast
-                    }
-
-                    if Date() < authBackoffUntil {
-                        let remain = Int(ceil(authBackoffUntil.timeIntervalSinceNow))
-                        updateStatusAsync(.error, title: "登录失败", sub: "为防锁号，约 \(max(1, remain)) 秒后重试（保存新密码会立即生效）")
-                    } else {
-                        updateStatusAsync(.working, title: "正在自动重连...", sub: "正在向 172.16.253.3 提交认证（IP: \(session.clientIp)）")
-                        if let cred = AppStorage.loadCredential() {
-                            let lr = CampusPortalClient.login(cred: cred, session: session)
-                            if lr.accepted {
-                                consecutiveAuthErrors = 0
-                                appendLogAsync("自动认证已提交成功，正在验证外网连通性...")
-                                Thread.sleep(forTimeInterval: 2.0)
-                                if CampusPortalClient.testInternetOnline() {
-                                    wasOnline = true
-                                    appendLogAsync("自动重连成功！外网已恢复（IP: \(session.clientIp)）。")
-                                    updateStatusAsync(.online, title: "网络正常", sub: "已自动重连 · 本机 IP \(session.clientIp)")
-                                } else {
-                                    appendLogAsync("认证已通过，等待链路生效...")
-                                    updateStatusAsync(.working, title: "等待网络恢复", sub: "将在下一次巡检确认外网状态")
+                if online {
+                    // 仅在首次巡检、尚未拿到 IP 或网卡/路由变化时请求网关，稳态在线只走纯 POSIX socket，零 URLSession 分配
+                    if !cachedSession.reachable || cachedSession.clientIp.isEmpty || netChanged {
+                        let fresh = CampusPortalClient.getSession()
+                        if fresh.reachable {
+                            cachedSession = fresh
+                            let ip = fresh.clientIp
+                            DispatchQueue.main.async {
+                                if self.lastKnownIp != ip {
+                                    self.lastKnownIp = ip
                                 }
-                            } else if lr.alreadyOnline {
-                                appendLogAsync("网关提示 IP 已在线，但外网暂不可达，继续监测...")
-                                updateStatusAsync(.warning, title: "外网波动中", sub: "持续监测中，恢复后自动更新状态")
-                            } else if lr.isAuthError {
-                                consecutiveAuthErrors += 1
-                                let waitSec = min(300, 60 * consecutiveAuthErrors)
-                                authBackoffUntil = Date().addingTimeInterval(TimeInterval(waitSec))
-                                appendLogAsync("自动登录失败：\(lr.message)（\(waitSec) 秒后重试）")
-                                updateStatusAsync(.error, title: "登录失败", sub: lr.message)
-                            } else {
-                                appendLogAsync("自动登录未成功：\(lr.message)")
-                                updateStatusAsync(.warning, title: "重连暂未成功", sub: lr.message)
                             }
+                        }
+                    }
+
+                    consecutiveAuthErrors = 0
+                    authBackoffUntil = Date.distantPast
+                    if wasOnline == false {
+                        appendLogAsync("网络已恢复在线（IP: \(cachedSession.clientIp)）。")
+                    } else if wasOnline == nil {
+                        let tag = cachedSession.clientIp.isEmpty ? "外网可达" : cachedSession.clientIp
+                        appendLogAsync("初始巡检：网络正常在线（IP: \(tag)）。")
+                    }
+                    wasOnline = true
+                    let sub = cachedSession.clientIp.isEmpty ? "外网连通正常" : "校园网在线 · 本机 IP \(cachedSession.clientIp)"
+                    pushStatusIfChanged(.online, title: "网络正常", sub: sub)
+                } else {
+                    // 1.5 秒快速复核，避免单包抖动误触发
+                    if waitWake(seconds: 1.5) && !isMonitorActive(generation: generation) { return }
+                    if !isMonitorActive(generation: generation) { return }
+
+                    if CampusPortalClient.testInternetOnline() {
+                        wasOnline = true
+                        let sub = cachedSession.clientIp.isEmpty ? "外网连通正常" : "校园网在线 · 本机 IP \(cachedSession.clientIp)"
+                        pushStatusIfChanged(.online, title: "网络正常", sub: sub)
+                    } else {
+                        let session = CampusPortalClient.getSession()
+                        cachedSession = session
+                        if session.reachable {
+                            let ip = session.clientIp
+                            DispatchQueue.main.async {
+                                if self.lastKnownIp != ip {
+                                    self.lastKnownIp = ip
+                                }
+                            }
+                        }
+
+                        if !session.reachable {
+                            if wasOnline != false {
+                                appendLogAsync("检测到网络断开且无法访问认证网关 (172.16.253.3)，等待网卡恢复...")
+                            }
+                            wasOnline = false
+                            pushStatusIfChanged(.warning, title: "网络断开", sub: "暂无法连接 172.16.253.3，网卡恢复后将自动登录")
                         } else {
-                            appendLogAsync("未找到已保存的账号密码，请先保存账号。")
-                            updateStatusAsync(.error, title: "缺少账号配置", sub: "请打开界面填写并保存校园网账号密码")
-                            authBackoffUntil = Date().addingTimeInterval(60)
+                            if wasOnline != false {
+                                appendLogAsync("检测到校园网掉线（IP: \(session.clientIp)），正在自动重连...")
+                            }
+                            wasOnline = false
+
+                            monitorLock.lock()
+                            let credUpdated = credentialsUpdated
+                            if credUpdated { credentialsUpdated = false }
+                            monitorLock.unlock()
+
+                            if credUpdated {
+                                consecutiveAuthErrors = 0
+                                authBackoffUntil = Date.distantPast
+                            }
+
+                            if Date() < authBackoffUntil {
+                                let remain = Int(ceil(authBackoffUntil.timeIntervalSinceNow))
+                                pushStatusIfChanged(.error, title: "登录失败", sub: "为防锁号，约 \(max(1, remain)) 秒后重试（保存新密码会立即生效）")
+                            } else {
+                                pushStatusIfChanged(.working, title: "正在自动重连...", sub: "正在向 172.16.253.3 提交认证（IP: \(session.clientIp)）")
+                                if let cred = AppStorage.loadCredential() {
+                                    let lr = CampusPortalClient.login(cred: cred, session: session)
+                                    if lr.accepted {
+                                        consecutiveAuthErrors = 0
+                                        appendLogAsync("自动认证已提交成功，正在验证外网连通性...")
+                                        Thread.sleep(forTimeInterval: 2.0)
+                                        if CampusPortalClient.testInternetOnline() {
+                                            wasOnline = true
+                                            appendLogAsync("自动重连成功！外网已恢复（IP: \(session.clientIp)）。")
+                                            pushStatusIfChanged(.online, title: "网络正常", sub: "已自动重连 · 本机 IP \(session.clientIp)")
+                                        } else {
+                                            appendLogAsync("认证已通过，等待链路生效...")
+                                            pushStatusIfChanged(.working, title: "等待网络恢复", sub: "将在下一次巡检确认外网状态")
+                                        }
+                                    } else if lr.alreadyOnline {
+                                        appendLogAsync("网关提示 IP 已在线，但外网暂不可达，继续监测...")
+                                        pushStatusIfChanged(.warning, title: "外网波动中", sub: "持续监测中，恢复后自动更新状态")
+                                    } else if lr.isAuthError {
+                                        consecutiveAuthErrors += 1
+                                        let waitSec = min(300, 60 * consecutiveAuthErrors)
+                                        authBackoffUntil = Date().addingTimeInterval(TimeInterval(waitSec))
+                                        appendLogAsync("自动登录失败：\(lr.message)（\(waitSec) 秒后重试）")
+                                        pushStatusIfChanged(.error, title: "登录失败", sub: lr.message)
+                                    } else {
+                                        appendLogAsync("自动登录未成功：\(lr.message)")
+                                        pushStatusIfChanged(.warning, title: "重连暂未成功", sub: lr.message)
+                                    }
+                                } else {
+                                    appendLogAsync("未找到已保存的账号密码，请先保存账号。")
+                                    pushStatusIfChanged(.error, title: "缺少账号配置", sub: "请打开界面填写并保存校园网账号密码")
+                                    authBackoffUntil = Date().addingTimeInterval(60)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                recordLastCheckTime(Date())
+                if isWindowVisibleNow() {
+                    DispatchQueue.main.async {
+                        if self.isWindowVisible {
+                            self.refreshMetaText()
                         }
                     }
                 }
             }
 
-            DispatchQueue.main.async {
-                self.lastCheckTime = Date()
-                if self.isWindowVisible {
-                    self.refreshMetaText()
-                }
-            }
-
-            let sleepSec = AppStorage.loadIntervalSeconds()
-            _ = wakeSem.wait(timeout: .now() + .seconds(sleepSec))
+            if !isMonitorActive(generation: generation) { break }
+            let sleepSec = readIntervalSeconds()
+            _ = waitWake(seconds: Double(sleepSec))
         }
     }
 
@@ -472,12 +609,11 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.async {
             guard self.isMonitoring else { return }
             let changed = (self.visualState != state || self.statusTitle != title || self.statusSub != sub)
+            guard changed else { return }
             self.visualState = state
             self.statusTitle = title
             self.statusSub = sub
-            if changed {
-                self.onTrayStateChanged?()
-            }
+            self.onTrayStateChanged?()
         }
     }
 
@@ -514,13 +650,15 @@ final class AppModel: ObservableObject {
     }
 
     func refreshMetaText() {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm:ss"
-        let t = lastCheckTime.map { fmt.string(from: $0) } ?? "--"
+        let t = readLastCheckTime().map { Self.timeFmt.string(from: $0) } ?? "--"
+        let nextText: String
         if isMonitoring {
-            lastCheckText = "上次检测：\(t)  ·  每 \(intervalSeconds) 秒自动巡检"
+            nextText = "上次检测：\(t)  ·  每 \(intervalSeconds) 秒自动巡检"
         } else {
-            lastCheckText = "上次检测：\(t)  ·  自动巡检未开启"
+            nextText = "上次检测：\(t)  ·  自动巡检未开启"
+        }
+        if lastCheckText != nextText {
+            lastCheckText = nextText
         }
     }
 }

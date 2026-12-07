@@ -49,24 +49,27 @@ final class CampusPortalClient {
         return String.Encoding(rawValue: nsEnc)
     }()
 
-    // 直连 URLSession：显式关闭一切系统代理，避免 Clash/Surge/Shadowrocket 拦截校园网内网请求
-    private static func makeDirectSession(timeout: TimeInterval, cookieStorage: HTTPCookieStorage? = nil) -> URLSession {
+    // 复用单个直连 URLSession：显式关闭一切系统代理与缓存，避免反复创建/销毁 URLSession 造成 CFNetwork 内存累积
+    private static let directSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
-        config.timeoutIntervalForRequest = timeout
-        config.timeoutIntervalForResource = timeout + 2
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 6.0
+        config.timeoutIntervalForResource = 8.0
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        config.httpShouldSetCookies = (cookieStorage != nil)
-        config.httpCookieStorage = cookieStorage
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.httpMaximumConnectionsPerHost = 2
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) CampusNetwork/2.0"
         ]
         return URLSession(configuration: config, delegate: NoRedirectDelegate.shared, delegateQueue: nil)
-    }
+    }()
 
     private static func makeCookieRedirectSession(timeout: TimeInterval, cookieStorage: HTTPCookieStorage) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
+        config.urlCache = nil
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout + 3
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -103,7 +106,9 @@ final class CampusPortalClient {
             sem.signal()
         }
         task.resume()
-        _ = sem.wait(timeout: .now() + request.timeoutInterval + 2.0)
+        if sem.wait(timeout: .now() + request.timeoutInterval + 2.0) == .timedOut {
+            task.cancel()
+        }
         return (outData, outResp, outErr)
     }
 
@@ -119,11 +124,10 @@ final class CampusPortalClient {
 
     private static func directGetText(_ urlString: String, timeout: TimeInterval = 4.5) -> (Int, String) {
         guard let url = URL(string: urlString) else { return (0, "") }
-        let session = makeDirectSession(timeout: timeout)
-        defer { session.invalidateAndCancel() }
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = "GET"
-        let (data, resp, _) = syncRequest(session, request: req)
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let (data, resp, _) = syncRequest(directSession, request: req)
         let code = resp?.statusCode ?? 0
         let body = data.map { decodeBody($0) } ?? ""
         return (code, body)
@@ -189,15 +193,17 @@ final class CampusPortalClient {
         if n <= 0 { return false }
 
         let head = String(decoding: buf[0..<n], as: UTF8.self)
-        let lines = head.components(separatedBy: "\r\n")
+        let lines = head.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
         guard let statusLine = lines.first else { return false }
         let isRedirect = statusLine.contains(" 301 ") || statusLine.contains(" 302 ")
         if !isRedirect { return false }
 
+        let expectedPrefix = "https://\(host.lowercased())"
         for line in lines.dropFirst() {
-            if line.lowercased().hasPrefix("location:") {
-                let loc = line.dropFirst("location:".count).trimmingCharacters(in: .whitespacesAndNewlines)
-                if loc.lowercased().hasPrefix("https://\(host.lowercased())") {
+            let lower = line.lowercased()
+            if lower.hasPrefix("location:") {
+                let loc = lower.dropFirst("location:".count).drop(while: { $0 == " " || $0 == "\t" })
+                if loc.hasPrefix(expectedPrefix) {
                     return true
                 }
             }

@@ -8,9 +8,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let model = AppModel()
     private var isExiting = false
 
-    private var statusMenuItem = NSMenuItem(title: "状态：未守护", action: nil, keyEquivalent: "")
-    private var toggleMenuItem = NSMenuItem(title: "启动后台守护", action: #selector(onToggleMonitor), keyEquivalent: "")
-    private var autostartMenuItem = NSMenuItem(title: "开机自动启动", action: #selector(onToggleAutostart), keyEquivalent: "")
+    private enum MenuIconKind: Equatable {
+        case stopped
+        case monitoring
+        case error
+    }
+
+    private var lastIconKind: MenuIconKind?
+    private lazy var iconStopped: NSImage = makeMenuBarIcon(monitoring: false, isError: false)
+    private lazy var iconMonitoring: NSImage = makeMenuBarIcon(monitoring: true, isError: false)
+    private lazy var iconError: NSImage = makeMenuBarIcon(monitoring: true, isError: true)
 
     init(startInTray: Bool) {
         self.startInTray = startInTray
@@ -37,12 +44,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         setupMenuBar()
-        setupMainWindow()
         refreshMenuBarIconAndMenu()
 
         if startInTray {
             NSApp.setActivationPolicy(.accessory)
-            model.isWindowVisible = false
+            model.setWindowVisible(false)
             model.onAppLaunched(startInTray: true)
         } else {
             NSApp.setActivationPolicy(.regular)
@@ -51,22 +57,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return false
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showMainWindow()
         return true
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if isExiting { return true }
-        // 点窗口红叉始终静默最小化到顶部菜单栏，不发系统通知，只有点击「彻底退出」才真正结束
-        sender.orderOut(nil)
-        model.isWindowVisible = false
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard !isExiting else { return }
+        // 点窗口红叉关闭并彻底释放 NSWindow / SwiftUI 视图树，仅留顶部菜单栏静默运行，后台内存降至最低
+        model.setWindowVisible(false)
+        let closingWin = window
+        closingWin?.delegate = nil
+        window = nil
+        DispatchQueue.main.async {
+            closingWin?.contentViewController = nil
+        }
         NSApp.setActivationPolicy(.accessory)
-        return false
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
-        model.isWindowVisible = false
+        model.setWindowVisible(false)
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
@@ -78,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidHide(_ notification: Notification) {
-        model.isWindowVisible = false
+        model.setWindowVisible(false)
     }
 
     func applicationDidUnhide(_ notification: Notification) {
@@ -87,13 +105,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func syncWindowVisibility() {
         guard let win = window else {
-            model.isWindowVisible = false
+            model.setWindowVisible(false)
             return
         }
         let visible = win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
-        if model.isWindowVisible != visible {
-            model.isWindowVisible = visible
-        }
+        model.setWindowVisible(visible)
     }
 
     private func setupMainWindow() {
@@ -133,8 +149,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
-        statusMenuItem.isEnabled = false
-        menu.addItem(statusMenuItem)
+        let monitoring = model.isMonitoring
+
+        let statusItemMenu = NSMenuItem(
+            title: "状态：\(model.statusTitle) · \(monitoring ? "守护中" : "未守护")",
+            action: nil,
+            keyEquivalent: ""
+        )
+        statusItemMenu.isEnabled = false
+        menu.addItem(statusItemMenu)
         menu.addItem(NSMenuItem.separator())
 
         let openItem = NSMenuItem(title: "打开主界面", action: #selector(onOpenWindow), keyEquivalent: "")
@@ -149,11 +172,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         logoutItem.target = self
         menu.addItem(logoutItem)
 
-        toggleMenuItem.target = self
-        menu.addItem(toggleMenuItem)
+        let toggleItem = NSMenuItem(
+            title: monitoring ? "停止守护" : "启动后台守护",
+            action: #selector(onToggleMonitor),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        menu.addItem(toggleItem)
 
-        autostartMenuItem.target = self
-        menu.addItem(autostartMenuItem)
+        let autostartItem = NSMenuItem(
+            title: "开机自动启动",
+            action: #selector(onToggleAutostart),
+            keyEquivalent: ""
+        )
+        autostartItem.state = model.autostartEnabled ? .on : .off
+        autostartItem.target = self
+        menu.addItem(autostartItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -166,12 +200,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func refreshMenuBarIconAndMenu() {
         let monitoring = model.isMonitoring
         let isError = (model.visualState == .error)
-        statusItem?.button?.image = makeMenuBarIcon(monitoring: monitoring, isError: isError)
+        let kind: MenuIconKind = (isError && monitoring) ? .error : (monitoring ? .monitoring : .stopped)
+        if lastIconKind != kind {
+            lastIconKind = kind
+            switch kind {
+            case .error: statusItem?.button?.image = iconError
+            case .monitoring: statusItem?.button?.image = iconMonitoring
+            case .stopped: statusItem?.button?.image = iconStopped
+            }
+        }
         statusItem?.button?.toolTip = "AHU校园网助手 - \(model.statusTitle)\(monitoring ? " (守护中)" : " (未守护)")"
-
-        statusMenuItem.title = "状态：\(model.statusTitle) · \(monitoring ? "守护中" : "未守护")"
-        toggleMenuItem.title = monitoring ? "停止守护" : "启动后台守护"
-        autostartMenuItem.state = model.autostartEnabled ? .on : .off
     }
 
     private func makeMenuBarIcon(monitoring: Bool, isError: Bool) -> NSImage {
@@ -212,8 +250,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showMainWindow() {
+        if window == nil {
+            setupMainWindow()
+        }
         NSApp.setActivationPolicy(.regular)
-        model.isWindowVisible = true
+        model.setWindowVisible(true)
         model.refreshMetaText()
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
