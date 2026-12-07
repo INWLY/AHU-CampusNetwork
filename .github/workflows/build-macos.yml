@@ -62,6 +62,9 @@ jobs:
     needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download macOS artifact
         uses: actions/download-artifact@v4
         with:
@@ -77,7 +80,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "${{ github.ref_name }} 更新提示与桌面通知优化 & 守护状态自动同步"
+          body_path: .github/RELEASE_NOTES.md
           files: |
             release-assets/CampusNetwork-macOS.dmg
             release-assets/CampusNetwork.exe

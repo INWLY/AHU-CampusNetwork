@@ -1,15 +1,68 @@
 import Foundation
+import UserNotifications
 
 struct UpdateCheckResult {
     let success: Bool
     let hasUpdate: Bool
+    let isUrgent: Bool
     let currentVersion: String
     let latestVersion: String
     let tagName: String
+    let releaseTitle: String
     let downloadUrl: String
     let releasePageUrl: String
     let releaseNotes: String
     let error: String
+}
+
+enum DesktopNotifier {
+    static func send(title: String, body: String) {
+        if Bundle.main.bundlePath.hasSuffix(".app") {
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { settings in
+                switch settings.authorizationStatus {
+                case .authorized, .provisional:
+                    postUNNotification(center: center, title: title, body: body)
+                case .notDetermined:
+                    center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                        if granted {
+                            postUNNotification(center: center, title: title, body: body)
+                        } else {
+                            sendViaOsascript(title: title, body: body)
+                        }
+                    }
+                default:
+                    sendViaOsascript(title: title, body: body)
+                }
+            }
+        } else {
+            sendViaOsascript(title: title, body: body)
+        }
+    }
+
+    private static func postUNNotification(center: UNUserNotificationCenter, title: String, body: String) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: "campus-update-\(UUID().uuidString)", content: content, trigger: nil)
+        center.add(req, withCompletionHandler: nil)
+    }
+
+    private static func sendViaOsascript(title: String, body: String) {
+        func esc(_ s: String) -> String {
+            return s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        }
+        let script = "display notification \"\(esc(body))\" with title \"\(esc(title))\""
+        DispatchQueue.global(qos: .utility).async {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+        }
+    }
 }
 
 enum AppUpdater {
@@ -20,7 +73,7 @@ enum AppUpdater {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "1.1.1"
+        return "1.1.2"
     }
 
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
@@ -106,63 +159,83 @@ enum AppUpdater {
         return clean.split(separator: ".").map { Int($0) ?? 0 }
     }
 
+    private static func detectUrgentUpdate(title: String, notes: String) -> Bool {
+        let titleLower = title.lowercased()
+        let notesLower = notes.lowercased()
+        let strictMarkers = [
+            "[urgent]", "[force]", "[critical]",
+            "[紧急更新]", "[强制更新]", "【紧急更新】", "【强制更新】"
+        ]
+        for marker in strictMarkers {
+            if titleLower.contains(marker) || notesLower.contains(marker) { return true }
+        }
+        if titleLower.contains("紧急更新") || titleLower.contains("强制更新") {
+            return true
+        }
+        return false
+    }
+
     static func checkForUpdate() -> UpdateCheckResult {
         let cur = currentVersion
         var tag = ""
+        var releaseTitle = ""
         var downloadUrl = ""
         var releasePageUrl = releasesLatestUrl
         var notes = ""
 
-        // 1. 优先通过 /releases/latest 的 302 Location 获取最新版本号（不受 GitHub API 限流影响，且走系统代理）
+        // 1. 优先通过 /releases/latest 的 302 Location 获取最新版本号（不受 GitHub API 限流影响；短暂抖动自动重试一次）
         if let url = URL(string: releasesLatestUrl) {
-            let cfg = URLSessionConfiguration.ephemeral
-            cfg.urlCache = nil
-            cfg.timeoutIntervalForRequest = 8.0
-            cfg.timeoutIntervalForResource = 10.0
-            cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            let del = NoRedirectDelegate()
-            let session = URLSession(configuration: cfg, delegate: del, delegateQueue: nil)
-            defer { session.invalidateAndCancel() }
+            for attempt in 0..<2 where tag.isEmpty {
+                if attempt > 0 { Thread.sleep(forTimeInterval: 1.2) }
+                let cfg = URLSessionConfiguration.ephemeral
+                cfg.urlCache = nil
+                cfg.timeoutIntervalForRequest = 8.0
+                cfg.timeoutIntervalForResource = 10.0
+                cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+                let del = NoRedirectDelegate()
+                let session = URLSession(configuration: cfg, delegate: del, delegateQueue: nil)
+                defer { session.invalidateAndCancel() }
 
-            var req = URLRequest(url: url, timeoutInterval: 8.0)
-            req.setValue("AHU-CampusNetwork/\(cur)", forHTTPHeaderField: "User-Agent")
-            let sem = DispatchSemaphore(value: 0)
-            var locHeader = ""
-            let task = session.dataTask(with: req) { _, resp, _ in
-                if let http = resp as? HTTPURLResponse {
-                    locHeader = http.value(forHTTPHeaderField: "Location") ?? ""
+                var req = URLRequest(url: url, timeoutInterval: 8.0)
+                req.setValue("AHU-CampusNetwork/\(cur)", forHTTPHeaderField: "User-Agent")
+                let sem = DispatchSemaphore(value: 0)
+                var locHeader = ""
+                let task = session.dataTask(with: req) { _, resp, _ in
+                    if let http = resp as? HTTPURLResponse {
+                        locHeader = http.value(forHTTPHeaderField: "Location") ?? ""
+                    }
+                    sem.signal()
                 }
-                sem.signal()
-            }
-            task.resume()
-            if sem.wait(timeout: .now() + 9.0) == .timedOut {
-                task.cancel()
-            }
+                task.resume()
+                if sem.wait(timeout: .now() + 9.0) == .timedOut {
+                    task.cancel()
+                }
 
-            if let range = locHeader.range(of: "/releases/tag/", options: .caseInsensitive) {
-                var rawTag = String(locHeader[range.upperBound...])
-                if let cut = rawTag.firstIndex(where: { $0 == "?" || $0 == "#" || $0 == "/" }) {
-                    rawTag = String(rawTag[..<cut])
-                }
-                rawTag = rawTag.removingPercentEncoding ?? rawTag
-                if !rawTag.isEmpty {
-                    tag = rawTag
-                    releasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/\(tag)"
-                    downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/\(tag)/CampusNetwork-macOS.dmg"
+                if let range = locHeader.range(of: "/releases/tag/", options: .caseInsensitive) {
+                    var rawTag = String(locHeader[range.upperBound...])
+                    if let cut = rawTag.firstIndex(where: { $0 == "?" || $0 == "#" || $0 == "/" }) {
+                        rawTag = String(rawTag[..<cut])
+                    }
+                    rawTag = rawTag.removingPercentEncoding ?? rawTag
+                    if !rawTag.isEmpty {
+                        tag = rawTag
+                        releasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/\(tag)"
+                        downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/\(tag)/CampusNetwork-macOS.dmg"
+                    }
                 }
             }
         }
 
-        // 2. 补充请求 GitHub API 获取更新说明和精确资产链接（限流或超时时自动忽略）
+        // 2. 补充请求 GitHub API 获取标题、紧急标记、更新说明和精确资产链接（限流或超时时自动忽略）
         if let apiUrl = URL(string: releasesApiUrl) {
             let cfg = URLSessionConfiguration.ephemeral
             cfg.urlCache = nil
-            cfg.timeoutIntervalForRequest = tag.isEmpty ? 7.0 : 3.0
-            cfg.timeoutIntervalForResource = tag.isEmpty ? 9.0 : 4.0
+            cfg.timeoutIntervalForRequest = tag.isEmpty ? 7.0 : 4.0
+            cfg.timeoutIntervalForResource = tag.isEmpty ? 9.0 : 5.0
             let session = URLSession(configuration: cfg)
             defer { session.invalidateAndCancel() }
 
-            var req = URLRequest(url: apiUrl, timeoutInterval: tag.isEmpty ? 7.0 : 3.0)
+            var req = URLRequest(url: apiUrl, timeoutInterval: tag.isEmpty ? 7.0 : 4.0)
             req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             req.setValue("AHU-CampusNetwork/\(cur)", forHTTPHeaderField: "User-Agent")
             let sem = DispatchSemaphore(value: 0)
@@ -174,7 +247,7 @@ enum AppUpdater {
                 sem.signal()
             }
             task.resume()
-            if sem.wait(timeout: .now() + (tag.isEmpty ? 8.0 : 4.0)) == .timedOut {
+            if sem.wait(timeout: .now() + (tag.isEmpty ? 8.0 : 5.0)) == .timedOut {
                 task.cancel()
             }
 
@@ -183,6 +256,9 @@ enum AppUpdater {
                 if tag.isEmpty, let apiTag = obj["tag_name"] as? String, !apiTag.isEmpty {
                     tag = apiTag
                     releasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/\(tag)"
+                }
+                if let name = obj["name"] as? String {
+                    releaseTitle = name.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 if let body = obj["body"] as? String {
                     notes = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -196,11 +272,47 @@ enum AppUpdater {
                         if name.hasSuffix(".dmg") && !dl.isEmpty { dmgUrl = dl }
                         if name.hasSuffix(".zip") && name.contains("mac") && !dl.isEmpty { zipUrl = dl }
                     }
-                    if !zipUrl.isEmpty {
-                        downloadUrl = zipUrl
-                    } else if !dmgUrl.isEmpty {
+                    if !dmgUrl.isEmpty {
                         downloadUrl = dmgUrl
+                    } else if !zipUrl.isEmpty {
+                        downloadUrl = zipUrl
                     }
+                }
+            }
+        }
+
+        // 3. 若 GitHub API 限流导致标题与正文皆为空，回退抓取 Release 网页标题以保留“紧急更新”标记识别
+        if !tag.isEmpty && releaseTitle.isEmpty && notes.isEmpty, let pageUrl = URL(string: releasePageUrl) {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.urlCache = nil
+            cfg.timeoutIntervalForRequest = 5.0
+            cfg.timeoutIntervalForResource = 6.0
+            let session = URLSession(configuration: cfg)
+            defer { session.invalidateAndCancel() }
+
+            var req = URLRequest(url: pageUrl, timeoutInterval: 5.0)
+            req.setValue("AHU-CampusNetwork/\(cur)", forHTTPHeaderField: "User-Agent")
+            let sem = DispatchSemaphore(value: 0)
+            var htmlData: Data?
+            let task = session.dataTask(with: req) { data, _, _ in
+                htmlData = data
+                sem.signal()
+            }
+            task.resume()
+            if sem.wait(timeout: .now() + 6.0) == .timedOut {
+                task.cancel()
+            }
+            if let data = htmlData {
+                let snippet = String(decoding: data.prefix(24576), as: UTF8.self)
+                if let tRegex = try? NSRegularExpression(pattern: #"<title>([^<]+)</title>"#, options: [.caseInsensitive]),
+                   let m = tRegex.firstMatch(in: snippet, range: NSRange(snippet.startIndex..<snippet.endIndex, in: snippet)),
+                   let r = Range(m.range(at: 1), in: snippet) {
+                    releaseTitle = String(snippet[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let dRegex = try? NSRegularExpression(pattern: #"<meta\s+name="description"\s+content="([^"]*)""#, options: [.caseInsensitive]),
+                   let m = dRegex.firstMatch(in: snippet, range: NSRange(snippet.startIndex..<snippet.endIndex, in: snippet)),
+                   let r = Range(m.range(at: 1), in: snippet) {
+                    notes = String(snippet[r]).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
             }
         }
@@ -209,9 +321,11 @@ enum AppUpdater {
             return UpdateCheckResult(
                 success: false,
                 hasUpdate: false,
+                isUrgent: false,
                 currentVersion: cur,
                 latestVersion: "",
                 tagName: "",
+                releaseTitle: "",
                 downloadUrl: "",
                 releasePageUrl: releasesLatestUrl,
                 releaseNotes: "",
@@ -227,12 +341,17 @@ enum AppUpdater {
             downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/\(tag)/CampusNetwork-macOS.dmg"
         }
 
+        let hasUpdate = compareVersions(cur, normalizedLatest) < 0
+        let isUrgent = hasUpdate && detectUrgentUpdate(title: releaseTitle, notes: notes)
+
         return UpdateCheckResult(
             success: true,
-            hasUpdate: compareVersions(cur, normalizedLatest) < 0,
+            hasUpdate: hasUpdate,
+            isUrgent: isUrgent,
             currentVersion: cur,
             latestVersion: normalizedLatest,
             tagName: tag,
+            releaseTitle: releaseTitle,
             downloadUrl: downloadUrl,
             releasePageUrl: releasePageUrl,
             releaseNotes: notes,

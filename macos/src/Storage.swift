@@ -12,6 +12,7 @@ enum AppStorage {
     private static let keychainService = "com.inwly.CampusNetwork"
     private static let userKey = "campus_username"
     private static let intervalKey = "campus_interval_seconds"
+    private static let resumeMonitorKey = "campus_resume_monitor_after_update"
     private static let logQueue = DispatchQueue(label: "com.inwly.CampusNetwork.logger")
     private static var lastPruneDay: String = ""
 
@@ -27,6 +28,24 @@ enum AppStorage {
 
     static func saveIntervalSeconds(_ seconds: Int) {
         defaults.set(seconds, forKey: intervalKey)
+    }
+
+    static func setResumeMonitorAfterUpdate(_ enable: Bool) {
+        if enable {
+            defaults.set(true, forKey: resumeMonitorKey)
+        } else {
+            defaults.removeObject(forKey: resumeMonitorKey)
+        }
+        defaults.synchronize()
+    }
+
+    static func consumeResumeMonitorAfterUpdate() -> Bool {
+        let shouldResume = defaults.bool(forKey: resumeMonitorKey)
+        if shouldResume {
+            defaults.removeObject(forKey: resumeMonitorKey)
+            defaults.synchronize()
+        }
+        return shouldResume
     }
 
     // MARK: - Keychain Encrypted Credentials

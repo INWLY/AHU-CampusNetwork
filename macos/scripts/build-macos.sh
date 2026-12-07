@@ -29,6 +29,7 @@ FRAMEWORKS=(
   -framework Network
   -framework CryptoKit
   -framework Combine
+  -framework UserNotifications
 )
 
 echo "Building arm64 slice..."

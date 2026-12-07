@@ -29,8 +29,8 @@ using WinForms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("AHU校园网自动登录助手")]
 [assembly: AssemblyDescription("AHU校园网 (172.16.253.3) 图形化自动认证与断线重连工具")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 namespace CampusWifiApp
 {
@@ -78,9 +78,11 @@ namespace CampusWifiApp
     {
         public bool Success;
         public bool HasUpdate;
+        public bool IsUrgent;
         public string CurrentVersion;
         public string LatestVersion;
         public string TagName;
+        public string ReleaseTitle;
         public string DownloadUrl;
         public string ReleasePageUrl;
         public string ReleaseNotes;
@@ -89,7 +91,7 @@ namespace CampusWifiApp
 
     internal static class AppUpdater
     {
-        public const string CurrentVersion = "1.1.1";
+        public const string CurrentVersion = "1.1.2";
         public const string ReleasesLatestUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/latest";
         private const string ReleasesApiUrl = "https://api.github.com/repos/INWLY/AHU-CampusNetwork/releases/latest";
 
@@ -154,6 +156,31 @@ namespace CampusWifiApp
             return nums;
         }
 
+        private static bool DetectUrgentUpdate(string title, string notes)
+        {
+            string titleLower = (title ?? "").ToLowerInvariant();
+            string notesLower = (notes ?? "").ToLowerInvariant();
+            string[] strictMarkers = new string[]
+            {
+                "[urgent]", "[force]", "[critical]",
+                "[紧急更新]", "[强制更新]", "【紧急更新】", "【强制更新】"
+            };
+            for (int i = 0; i < strictMarkers.Length; i++)
+            {
+                if (titleLower.IndexOf(strictMarkers[i], StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    notesLower.IndexOf(strictMarkers[i], StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            if (titleLower.IndexOf("紧急更新", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                titleLower.IndexOf("强制更新", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            return false;
+        }
+
         public static UpdateCheckResult CheckForUpdate()
         {
             EnsureTls12();
@@ -164,51 +191,56 @@ namespace CampusWifiApp
             };
 
             string tag = "";
+            string releaseTitle = "";
             string downloadUrl = "";
             string notes = "";
 
-            // 1. 优先通过 /releases/latest 的 302 Location 获取最新版本号（不受 GitHub API 每小时 60 次限流影响）
-            try
+            // 1. 优先通过 /releases/latest 的 302 Location 获取最新版本号（不受 GitHub API 每小时 60 次限流影响；短暂 TLS 抖动自动重试一次）
+            for (int attempt = 0; attempt < 2 && string.IsNullOrEmpty(tag); attempt++)
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ReleasesLatestUrl);
-                req.Method = "GET";
-                req.AllowAutoRedirect = false;
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
-                req.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
-                HttpWebResponse resp = null;
-                try { resp = (HttpWebResponse)req.GetResponse(); }
-                catch (WebException wex) { resp = wex.Response as HttpWebResponse; }
-
-                if (resp != null)
+                if (attempt > 0) Thread.Sleep(1200);
+                try
                 {
-                    try
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ReleasesLatestUrl);
+                    req.Method = "GET";
+                    req.AllowAutoRedirect = false;
+                    req.Timeout = 8000;
+                    req.ReadWriteTimeout = 8000;
+                    req.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
+                    HttpWebResponse resp = null;
+                    try { resp = (HttpWebResponse)req.GetResponse(); }
+                    catch (WebException wex) { resp = wex.Response as HttpWebResponse; }
+
+                    if (resp != null)
                     {
-                        string loc = resp.Headers["Location"] ?? "";
-                        Match m = Regex.Match(loc, @"/releases/tag/([^/?#]+)", RegexOptions.IgnoreCase);
-                        if (m.Success)
+                        try
                         {
-                            tag = Uri.UnescapeDataString(m.Groups[1].Value.Trim());
-                            res.ReleasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/" + tag;
-                            downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/" + tag + "/CampusNetwork.exe";
+                            string loc = resp.Headers["Location"] ?? "";
+                            Match m = Regex.Match(loc, @"/releases/tag/([^/?#]+)", RegexOptions.IgnoreCase);
+                            if (m.Success)
+                            {
+                                tag = Uri.UnescapeDataString(m.Groups[1].Value.Trim());
+                                res.ReleasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/" + tag;
+                                downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/" + tag + "/CampusNetwork.exe";
+                            }
+                        }
+                        finally
+                        {
+                            try { resp.Close(); } catch { }
                         }
                     }
-                    finally
-                    {
-                        try { resp.Close(); } catch { }
-                    }
+                }
+                catch
+                {
                 }
             }
-            catch
-            {
-            }
 
-            // 2. 补充请求 GitHub API（未限流时获取精确 .exe 资产地址与更新日志；限流时自动忽略）
+            // 2. 补充请求 GitHub API（获取标题、紧急标记、精确 .exe 资产地址与更新日志；限流时自动忽略）
             try
             {
                 HttpWebRequest apiReq = (HttpWebRequest)WebRequest.Create(ReleasesApiUrl);
                 apiReq.Method = "GET";
-                apiReq.Timeout = string.IsNullOrEmpty(tag) ? 7000 : 3000;
+                apiReq.Timeout = string.IsNullOrEmpty(tag) ? 7000 : 4000;
                 apiReq.ReadWriteTimeout = 5000;
                 apiReq.Accept = "application/vnd.github+json";
                 apiReq.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
@@ -222,6 +254,13 @@ namespace CampusWifiApp
                     {
                         tag = mTag.Groups[1].Value.Trim();
                         res.ReleasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/" + tag;
+                    }
+                    int assetsPos = json.IndexOf("\"assets\"", StringComparison.Ordinal);
+                    string headerJson = assetsPos > 0 ? json.Substring(0, assetsPos) : json;
+                    Match mName = Regex.Match(headerJson, @"""name""\s*:\s*""((?:\\.|[^""\\])*)""");
+                    if (mName.Success)
+                    {
+                        releaseTitle = UnescapeJsonString(mName.Groups[1].Value);
                     }
                     Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""(https://[^""]+\.exe)""", RegexOptions.IgnoreCase);
                     if (mExe.Success)
@@ -239,6 +278,40 @@ namespace CampusWifiApp
             {
             }
 
+            // 3. 当 GitHub API 限流导致未拿到标题/说明时，回退读取 Release 网页标题以保留“紧急更新”标记识别
+            if (!string.IsNullOrEmpty(tag) && string.IsNullOrEmpty(releaseTitle) && string.IsNullOrEmpty(notes))
+            {
+                try
+                {
+                    HttpWebRequest pageReq = (HttpWebRequest)WebRequest.Create(res.ReleasePageUrl);
+                    pageReq.Method = "GET";
+                    pageReq.Timeout = 5000;
+                    pageReq.ReadWriteTimeout = 5000;
+                    pageReq.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
+                    using (HttpWebResponse pageResp = (HttpWebResponse)pageReq.GetResponse())
+                    using (Stream st = pageResp.GetResponseStream())
+                    using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
+                    {
+                        char[] buf = new char[16384];
+                        int read = sr.Read(buf, 0, buf.Length);
+                        string html = read > 0 ? new string(buf, 0, read) : "";
+                        Match mTitle = Regex.Match(html, @"<title>([^<]+)</title>", RegexOptions.IgnoreCase);
+                        if (mTitle.Success)
+                        {
+                            releaseTitle = mTitle.Groups[1].Value.Trim();
+                        }
+                        Match mDesc = Regex.Match(html, @"<meta\s+name=""description""\s+content=""([^""]*)""", RegexOptions.IgnoreCase);
+                        if (mDesc.Success)
+                        {
+                            notes = mDesc.Groups[1].Value.Trim();
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
             if (string.IsNullOrEmpty(tag))
             {
                 res.Success = false;
@@ -254,10 +327,12 @@ namespace CampusWifiApp
 
             res.Success = true;
             res.TagName = tag;
+            res.ReleaseTitle = releaseTitle;
             res.LatestVersion = normalizedLatest;
             res.DownloadUrl = downloadUrl;
             res.ReleaseNotes = notes;
             res.HasUpdate = CompareVersions(CurrentVersion, normalizedLatest) < 0;
+            res.IsUrgent = res.HasUpdate && DetectUrgentUpdate(releaseTitle, notes);
             return res;
         }
 
@@ -420,6 +495,7 @@ namespace CampusWifiApp
         public static readonly string CredentialPath = Path.Combine(StateDir, "credential.xml");
         public static readonly string SettingsPath = Path.Combine(StateDir, "gui-settings.ini");
         public static readonly string LogPath = Path.Combine(StateDir, "monitor.log");
+        public static readonly string ResumeMonitorFlagPath = Path.Combine(StateDir, "resume-monitor.flag");
 
         public static void EnsureStateDir()
         {
@@ -606,6 +682,39 @@ namespace CampusWifiApp
             }
             catch
             {
+            }
+        }
+
+        public static void SetResumeMonitorAfterUpdate(bool enable)
+        {
+            try
+            {
+                if (enable)
+                {
+                    AppPaths.EnsureStateDir();
+                    File.WriteAllText(AppPaths.ResumeMonitorFlagPath, "1", new UTF8Encoding(false));
+                }
+                else if (File.Exists(AppPaths.ResumeMonitorFlagPath))
+                {
+                    File.Delete(AppPaths.ResumeMonitorFlagPath);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        public static bool ConsumeResumeMonitorAfterUpdate()
+        {
+            try
+            {
+                if (!File.Exists(AppPaths.ResumeMonitorFlagPath)) return false;
+                try { File.Delete(AppPaths.ResumeMonitorFlagPath); } catch { }
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
     }
@@ -1795,6 +1904,12 @@ namespace CampusWifiApp
         private readonly Button _btnAbout;
         private readonly Button _btnCheckUpdate;
         private readonly System.Windows.Shapes.Ellipse _updateDot;
+        private readonly Border _updateBanner;
+        private readonly Border _updateBannerBadge;
+        private readonly TextBlock _updateBannerBadgeText;
+        private readonly TextBlock _updateBannerText;
+        private readonly Button _btnBannerUpdate;
+        private readonly Button _btnBannerDismiss;
         private readonly Popup _aboutPopup;
         private readonly TextBlock _txtGithubLink;
         private readonly TextBlock _txtHomeLink;
@@ -1845,6 +1960,13 @@ namespace CampusWifiApp
         private bool _isBusyLogout;
         private bool _isBusyUpdate;
         private bool _isExiting;
+        private UpdateCheckResult _availableUpdate;
+        private bool _updateBannerDismissed;
+        private string _notifiedUpdateTag = "";
+        private DateTime _lastUpdateCheckUtc = DateTime.MinValue;
+        private int _silentUpdateCheckRunning;
+        private bool _urgentPromptOpen;
+        private System.Threading.Timer _periodicUpdateTimer;
         private bool _suppressAutostartEvent;
         private bool _suppressPwdSync;
         private bool _hasSavedPasswordPlaceholder;
@@ -2065,7 +2187,7 @@ namespace CampusWifiApp
       <Setter Property='BorderBrush' Value='#DCE3EE'/>
       <Setter Property='BorderThickness' Value='1'/>
       <Setter Property='Cursor' Value='Hand'/>
-      <Setter Property='ToolTip' Value='检查更新 (v1.1.1)'/>
+      <Setter Property='ToolTip' Value='检查更新 (v1.1.2)'/>
       <Setter Property='Template'>
         <Setter.Value>
           <ControlTemplate TargetType='Button'>
@@ -2144,6 +2266,7 @@ namespace CampusWifiApp
 
   <Grid Margin='18,16,18,14'>
     <Grid.RowDefinitions>
+      <RowDefinition Height='Auto'/>
       <RowDefinition Height='Auto'/>
       <RowDefinition Height='Auto'/>
       <RowDefinition Height='Auto'/>
@@ -2298,8 +2421,24 @@ namespace CampusWifiApp
       </Grid>
     </Border>
 
+    <!-- Compact Update Banner -->
+    <Border x:Name='UpdateBanner' Grid.Row='4' Background='#EFF6FF' BorderBrush='#93C5FD' BorderThickness='1' CornerRadius='10' Padding='11,7' Margin='0,10,0,0' Visibility='Collapsed'>
+      <DockPanel>
+        <StackPanel DockPanel.Dock='Right' Orientation='Horizontal' VerticalAlignment='Center' Margin='8,0,0,0'>
+          <Button x:Name='BtnBannerDismiss' Style='{StaticResource SecondaryButton}' Content='暂不更新' Padding='9,4' FontSize='11.5' Margin='0,0,6,0'/>
+          <Button x:Name='BtnBannerUpdate' Style='{StaticResource PrimaryButton}' Content='立即更新' Padding='11,4' FontSize='11.5'/>
+        </StackPanel>
+        <StackPanel Orientation='Horizontal' VerticalAlignment='Center'>
+          <Border x:Name='UpdateBannerBadge' Background='#DBEAFE' CornerRadius='9' Padding='6,2' Margin='0,0,8,0' VerticalAlignment='Center'>
+            <TextBlock x:Name='UpdateBannerBadgeText' Text='新版本' FontSize='10.5' FontWeight='SemiBold' Foreground='#1D4ED8'/>
+          </Border>
+          <TextBlock x:Name='UpdateBannerText' Text='发现新版本' FontSize='12' FontWeight='Medium' Foreground='#1E3A8A' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
     <!-- Footer -->
-    <DockPanel Grid.Row='4' Margin='2,12,2,0'>
+    <DockPanel Grid.Row='5' Margin='2,12,2,0'>
       <StackPanel DockPanel.Dock='Left' Orientation='Horizontal' VerticalAlignment='Center'>
         <Grid>
           <Button x:Name='BtnAbout' Style='{StaticResource InfoIconButton}'/>
@@ -2318,7 +2457,7 @@ namespace CampusWifiApp
               <StackPanel>
                 <DockPanel Margin='0,0,0,8'>
                   <TextBlock Text='开发者信息' FontSize='12.5' FontWeight='Bold' Foreground='#0F172A' VerticalAlignment='Center'/>
-                  <TextBlock DockPanel.Dock='Right' Text='INWLY · v1.1.1' FontSize='11.5' FontWeight='SemiBold' Foreground='#2563EB' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+                  <TextBlock DockPanel.Dock='Right' Text='INWLY · v1.1.2' FontSize='11.5' FontWeight='SemiBold' Foreground='#2563EB' HorizontalAlignment='Right' VerticalAlignment='Center'/>
                 </DockPanel>
                 <Border Height='1' Background='#F1F5F9' Margin='0,0,0,8'/>
                 <DockPanel Margin='0,0,0,7'>
@@ -2394,6 +2533,12 @@ namespace CampusWifiApp
             _btnAbout = (Button)_window.FindName("BtnAbout");
             _btnCheckUpdate = (Button)_window.FindName("BtnCheckUpdate");
             _updateDot = (System.Windows.Shapes.Ellipse)_window.FindName("UpdateDot");
+            _updateBanner = (Border)_window.FindName("UpdateBanner");
+            _updateBannerBadge = (Border)_window.FindName("UpdateBannerBadge");
+            _updateBannerBadgeText = (TextBlock)_window.FindName("UpdateBannerBadgeText");
+            _updateBannerText = (TextBlock)_window.FindName("UpdateBannerText");
+            _btnBannerUpdate = (Button)_window.FindName("BtnBannerUpdate");
+            _btnBannerDismiss = (Button)_window.FindName("BtnBannerDismiss");
             _aboutPopup = (Popup)_window.FindName("AboutPopup");
             _txtGithubLink = (TextBlock)_window.FindName("TxtGithubLink");
             _txtHomeLink = (TextBlock)_window.FindName("TxtHomeLink");
@@ -2457,6 +2602,10 @@ namespace CampusWifiApp
                     ShowWindowToFront();
                 }
             };
+            _trayIcon.BalloonTipClicked += delegate
+            {
+                ShowWindowToFront();
+            };
 
             WireEvents();
             InitOrbitParticles();
@@ -2484,6 +2633,23 @@ namespace CampusWifiApp
                 _aboutPopup.IsOpen = !_aboutPopup.IsOpen;
             };
             _btnCheckUpdate.Click += delegate { OnCheckUpdateClicked(); };
+            _btnBannerDismiss.Click += delegate
+            {
+                if (_availableUpdate != null && _availableUpdate.IsUrgent) return;
+                _updateBannerDismissed = true;
+                RefreshUpdateBannerUi();
+            };
+            _btnBannerUpdate.Click += delegate
+            {
+                if (_availableUpdate != null && _availableUpdate.HasUpdate)
+                {
+                    StartUpdateDownloadAsync(_availableUpdate);
+                }
+                else
+                {
+                    OnCheckUpdateClicked();
+                }
+            };
             _txtGithubLink.MouseLeftButtonUp += delegate
             {
                 try { Process.Start(new ProcessStartInfo("https://github.com/INWLY") { UseShellExecute = true }); } catch { }
@@ -2567,6 +2733,11 @@ namespace CampusWifiApp
                     UpdateVisualStatus(_lastNetworkState, _lastStatusTitle, _lastStatusSub, _isMonitoring);
                     UpdateMetaText();
                     ScrollLogToBottom();
+                    RefreshUpdateBannerUi();
+                    if ((DateTime.UtcNow - _lastUpdateCheckUtc).TotalMinutes >= 30)
+                    {
+                        RunSilentUpdateCheckAsync(300);
+                    }
                 }
             };
 
@@ -2634,6 +2805,12 @@ namespace CampusWifiApp
 
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
         {
+            bool resumeMonitor = SettingsStore.ConsumeResumeMonitorAfterUpdate();
+            _periodicUpdateTimer = new System.Threading.Timer(delegate
+            {
+                if (!_isExiting) RunSilentUpdateCheckAsync(0);
+            }, null, TimeSpan.FromHours(2), TimeSpan.FromHours(2));
+
             if (_startInTray)
             {
                 SavedCredential cred = CredentialStore.Load();
@@ -2648,31 +2825,170 @@ namespace CampusWifiApp
                     ShowWindowToFront();
                     LogUi("开机自启已运行，但尚未配置账号，请先保存账号。");
                 }
+                // 静默托盘模式同样检查更新（延迟 5 秒等校园网认证就绪）
+                RunSilentUpdateCheckAsync(5000);
             }
             else
             {
                 ScrollLogToBottom();
-                // Run a fast non-blocking initial probe so user immediately sees real network status
-                RunInitialProbeAsync();
-                RunSilentUpdateCheckAsync();
+                if (resumeMonitor && CredentialStore.Load() != null)
+                {
+                    LogUi("更新完成（当前 v" + AppUpdater.CurrentVersion + "），已自动恢复后台守护。");
+                    StartMonitoring();
+                    RunSilentUpdateCheckAsync(3000);
+                }
+                else
+                {
+                    // Run a fast non-blocking initial probe so user immediately sees real network status
+                    RunInitialProbeAsync();
+                    RunSilentUpdateCheckAsync(800);
+                }
             }
         }
 
-        private void RunSilentUpdateCheckAsync()
+        private void RunSilentUpdateCheckAsync(int delayMs)
         {
+            if (Interlocked.CompareExchange(ref _silentUpdateCheckRunning, 1, 0) != 0) return;
             Task.Run(delegate
             {
-                AppUpdater.CleanupResidualFiles();
-                UpdateCheckResult info = AppUpdater.CheckForUpdate();
-                if (info != null && info.Success && info.HasUpdate)
+                try
                 {
-                    _window.Dispatcher.BeginInvoke(new Action(delegate
+                    if (delayMs > 0) Thread.Sleep(delayMs);
+                    if (_isExiting) return;
+                    AppUpdater.CleanupResidualFiles();
+                    UpdateCheckResult info = AppUpdater.CheckForUpdate();
+                    if (info != null && info.Success)
                     {
-                        _updateDot.Visibility = Visibility.Visible;
-                        _btnCheckUpdate.ToolTip = "发现新版本 " + info.TagName + "，点击更新";
-                    }));
+                        _lastUpdateCheckUtc = DateTime.UtcNow;
+                        if (info.HasUpdate)
+                        {
+                            _window.Dispatcher.BeginInvoke(new Action(delegate
+                            {
+                                ApplyDetectedUpdate(info, false);
+                            }));
+                        }
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _silentUpdateCheckRunning, 0);
                 }
             });
+        }
+
+        private void ApplyDetectedUpdate(UpdateCheckResult info, bool fromManualCheck)
+        {
+            if (info == null || !info.HasUpdate) return;
+            bool isNewTag = !string.Equals(_notifiedUpdateTag, info.TagName, StringComparison.OrdinalIgnoreCase);
+            _availableUpdate = info;
+            _updateDot.Visibility = Visibility.Visible;
+            _btnCheckUpdate.ToolTip = (info.IsUrgent ? "发现紧急更新 " : "发现新版本 ") + info.TagName + "，点击更新";
+
+            if (isNewTag)
+            {
+                _notifiedUpdateTag = info.TagName;
+                _updateBannerDismissed = false;
+                if (!fromManualCheck)
+                {
+                    LogUi((info.IsUrgent ? "发现紧急更新 " : "发现新版本 ") + info.TagName + "（当前 v" + AppUpdater.CurrentVersion + "）。");
+                    if (info.IsUrgent)
+                    {
+                        ShowDesktopNotification("紧急更新提醒 " + info.TagName,
+                            "发现重要/紧急更新，请立即更新以确保校园网功能正常！",
+                            WinForms.ToolTipIcon.Warning);
+                    }
+                    else
+                    {
+                        ShowDesktopNotification("发现新版本 " + info.TagName,
+                            "可在窗口下方点击「立即更新」一键升级，或选择「暂不更新」。",
+                            WinForms.ToolTipIcon.Info);
+                    }
+                }
+            }
+
+            RefreshUpdateBannerUi();
+
+            if (info.IsUrgent && !fromManualCheck && !_urgentPromptOpen && !_isBusyUpdate)
+            {
+                if (!_window.IsVisible) _window.Show();
+                if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
+                _window.Activate();
+                _window.Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    ShowUrgentUpdatePrompt(info);
+                }));
+            }
+        }
+
+        private void RefreshUpdateBannerUi()
+        {
+            if (_availableUpdate == null || !_availableUpdate.HasUpdate || (_updateBannerDismissed && !_availableUpdate.IsUrgent))
+            {
+                _updateBanner.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            if (_availableUpdate.IsUrgent)
+            {
+                _updateBanner.Background = BrushOf("#FEF2F2");
+                _updateBanner.BorderBrush = BrushOf("#FCA5A5");
+                _updateBannerBadge.Background = BrushOf("#FEE2E2");
+                _updateBannerBadgeText.Foreground = BrushOf("#DC2626");
+                _updateBannerBadgeText.Text = "紧急更新";
+                _updateBannerText.Foreground = BrushOf("#991B1B");
+                _updateBannerText.Text = "发现紧急版本 " + _availableUpdate.TagName + "，必须立即更新";
+                _btnBannerDismiss.Visibility = Visibility.Collapsed;
+                _btnBannerUpdate.Background = BrushOf("#DC2626");
+            }
+            else
+            {
+                _updateBanner.Background = BrushOf("#EFF6FF");
+                _updateBanner.BorderBrush = BrushOf("#93C5FD");
+                _updateBannerBadge.Background = BrushOf("#DBEAFE");
+                _updateBannerBadgeText.Foreground = BrushOf("#1D4ED8");
+                _updateBannerBadgeText.Text = "新版本";
+                _updateBannerText.Foreground = BrushOf("#1E3A8A");
+                _updateBannerText.Text = "发现新版本 " + _availableUpdate.TagName + "（当前 v" + AppUpdater.CurrentVersion + "）";
+                _btnBannerDismiss.Visibility = Visibility.Visible;
+                _btnBannerUpdate.Background = BrushOf("#2563EB");
+            }
+
+            if (!string.IsNullOrEmpty(_availableUpdate.ReleaseNotes))
+            {
+                _updateBanner.ToolTip = _availableUpdate.ReleaseNotes;
+            }
+            _btnBannerUpdate.IsEnabled = !_isBusyUpdate;
+            _btnBannerDismiss.IsEnabled = !_isBusyUpdate;
+            _updateBanner.Visibility = Visibility.Visible;
+        }
+
+        private void ShowUrgentUpdatePrompt(UpdateCheckResult info)
+        {
+            if (_urgentPromptOpen || _isBusyUpdate || info == null) return;
+            _urgentPromptOpen = true;
+            try
+            {
+                string prompt = "检测到紧急更新：" + info.TagName + "（当前版本：v" + AppUpdater.CurrentVersion + "）\n本版本为重要修复/紧急更新，需要立即更新后继续使用。";
+                if (!string.IsNullOrEmpty(info.ReleaseNotes))
+                {
+                    string brief = info.ReleaseNotes.Length > 360 ? (info.ReleaseNotes.Substring(0, 360) + "...") : info.ReleaseNotes;
+                    prompt += "\n\n更新说明：\n" + brief;
+                }
+                prompt += "\n\n点击「确定」立即自动下载并更新（更新后自动保留账号、日志及后台守护状态）。";
+                if (_window.IsVisible)
+                {
+                    MessageBox.Show(_window, prompt, "紧急更新提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+                else
+                {
+                    MessageBox.Show(prompt, "紧急更新提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
+            finally
+            {
+                _urgentPromptOpen = false;
+            }
+            StartUpdateDownloadAsync(info);
         }
 
         private async void OnCheckUpdateClicked()
@@ -2680,6 +2996,8 @@ namespace CampusWifiApp
             if (_isBusyUpdate) return;
             _isBusyUpdate = true;
             _btnCheckUpdate.IsEnabled = false;
+            _btnBannerUpdate.IsEnabled = false;
+            _btnBannerDismiss.IsEnabled = false;
             _btnCheckUpdate.ToolTip = "正在检查更新...";
             LogUi("正在检查新版本（当前 v" + AppUpdater.CurrentVersion + "）...");
 
@@ -2691,6 +3009,7 @@ namespace CampusWifiApp
                 _isBusyUpdate = false;
                 _btnCheckUpdate.IsEnabled = true;
                 _btnCheckUpdate.ToolTip = "检查更新 (v" + AppUpdater.CurrentVersion + ")";
+                RefreshUpdateBannerUi();
                 string err = (info != null && !string.IsNullOrEmpty(info.Error)) ? info.Error : "检查更新失败，请稍后重试。";
                 LogUi("检查更新失败：" + err);
                 if (MessageBox.Show(_window, err + "\n\n是否用浏览器打开 GitHub Releases 页面手动查看？",
@@ -2701,21 +3020,32 @@ namespace CampusWifiApp
                 return;
             }
 
+            _lastUpdateCheckUtc = DateTime.UtcNow;
+
             if (!info.HasUpdate)
             {
                 _isBusyUpdate = false;
+                _availableUpdate = null;
                 _btnCheckUpdate.IsEnabled = true;
                 _updateDot.Visibility = Visibility.Collapsed;
                 _btnCheckUpdate.ToolTip = "检查更新 (v" + AppUpdater.CurrentVersion + ")";
+                RefreshUpdateBannerUi();
                 LogUi("当前已是最新版本（v" + AppUpdater.CurrentVersion + "）。");
                 MessageBox.Show(_window, "当前已是最新版本（v" + AppUpdater.CurrentVersion + "），无需更新。",
                     "检查更新", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
-            _updateDot.Visibility = Visibility.Visible;
-            _btnCheckUpdate.ToolTip = "发现新版本 " + info.TagName + "，点击更新";
-            LogUi("发现新版本 " + info.TagName + "（当前 v" + AppUpdater.CurrentVersion + "）。");
+            _isBusyUpdate = false;
+            _btnCheckUpdate.IsEnabled = true;
+            ApplyDetectedUpdate(info, true);
+            LogUi((info.IsUrgent ? "发现紧急更新 " : "发现新版本 ") + info.TagName + "（当前 v" + AppUpdater.CurrentVersion + "）。");
+
+            if (info.IsUrgent)
+            {
+                ShowUrgentUpdatePrompt(info);
+                return;
+            }
 
             string prompt = "发现新版本：" + info.TagName + "（当前版本：v" + AppUpdater.CurrentVersion + "）";
             if (!string.IsNullOrEmpty(info.ReleaseNotes))
@@ -2723,14 +3053,24 @@ namespace CampusWifiApp
                 string brief = info.ReleaseNotes.Length > 360 ? (info.ReleaseNotes.Substring(0, 360) + "...") : info.ReleaseNotes;
                 prompt += "\n\n更新说明：\n" + brief;
             }
-            prompt += "\n\n是否立即自动下载并更新？\n（更新完成后将自动重启，账号与日志完全保留）";
+            prompt += "\n\n是否立即自动下载并更新？\n（更新完成后将自动重启，账号、日志及后台守护状态完全保留）";
 
             if (MessageBox.Show(_window, prompt, "发现新版本", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             {
-                _isBusyUpdate = false;
-                _btnCheckUpdate.IsEnabled = true;
                 return;
             }
+
+            StartUpdateDownloadAsync(info);
+        }
+
+        private async void StartUpdateDownloadAsync(UpdateCheckResult info)
+        {
+            if (_isBusyUpdate || info == null) return;
+            _isBusyUpdate = true;
+            _btnCheckUpdate.IsEnabled = false;
+            _btnBannerUpdate.IsEnabled = false;
+            _btnBannerDismiss.IsEnabled = false;
+            _btnBannerUpdate.Content = "下载中...";
 
             LogUi("正在下载新版本 " + info.TagName + "，请稍候...");
             _lblFooterHint.Text = "正在下载更新 " + info.TagName + "...";
@@ -2746,6 +3086,7 @@ namespace CampusWifiApp
                         _window.Dispatcher.BeginInvoke(new Action(delegate
                         {
                             _lblFooterHint.Text = "正在下载更新 " + info.TagName + " (" + pct + "%)...";
+                            _btnBannerUpdate.Content = "下载中 " + pct + "%";
                         }));
                     });
                 }
@@ -2759,6 +3100,8 @@ namespace CampusWifiApp
             {
                 _isBusyUpdate = false;
                 _btnCheckUpdate.IsEnabled = true;
+                _btnBannerUpdate.Content = "立即更新";
+                RefreshUpdateBannerUi();
                 _lblFooterHint.Text = _isMonitoring ? "守护运行中：关闭窗口将最小化到托盘继续运行" : "关闭窗口将最小化到托盘，点右侧按钮彻底退出";
                 LogUi("下载更新失败：" + (downloadErr ?? "网络异常"));
                 if (MessageBox.Show(_window, "自动下载失败：" + (downloadErr ?? "无法连接 GitHub 下载服务器") +
@@ -2772,15 +3115,21 @@ namespace CampusWifiApp
 
             try
             {
+                bool wasMonitoring = _isMonitoring;
+                SettingsStore.SetResumeMonitorAfterUpdate(wasMonitoring);
                 LogUi("下载完成，正在应用更新并自动重启...");
                 _lblFooterHint.Text = "正在替换程序并重启...";
+                _btnBannerUpdate.Content = "重启中...";
                 AppUpdater.LaunchReplaceAndRestart(downloadedPath);
                 ExitApplication();
             }
             catch (Exception ex)
             {
+                SettingsStore.SetResumeMonitorAfterUpdate(false);
                 _isBusyUpdate = false;
                 _btnCheckUpdate.IsEnabled = true;
+                _btnBannerUpdate.Content = "立即更新";
+                RefreshUpdateBannerUi();
                 _lblFooterHint.Text = _isMonitoring ? "守护运行中：关闭窗口将最小化到托盘继续运行" : "关闭窗口将最小化到托盘，点右侧按钮彻底退出";
                 LogUi("应用更新失败：" + ex.Message);
                 MessageBox.Show(_window, "自动替换失败：" + ex.Message + "\n\n新版本已下载到：\n" + downloadedPath,
@@ -2814,6 +3163,15 @@ namespace CampusWifiApp
         private void ExitApplication()
         {
             _isExiting = true;
+            try
+            {
+                if (_periodicUpdateTimer != null)
+                {
+                    _periodicUpdateTimer.Dispose();
+                    _periodicUpdateTimer = null;
+                }
+            }
+            catch { }
             StopMonitoring(false);
             _particleActive = false;
             UpdateParticleLoopState();
@@ -3371,6 +3729,23 @@ namespace CampusWifiApp
                     if (_trayIcon != null && !_window.IsVisible)
                     {
                         _trayIcon.ShowBalloonTip(3000, title, text, icon);
+                    }
+                }
+                catch
+                {
+                }
+            }));
+        }
+
+        private void ShowDesktopNotification(string title, string text, WinForms.ToolTipIcon icon)
+        {
+            _window.Dispatcher.BeginInvoke(new Action(delegate
+            {
+                try
+                {
+                    if (_trayIcon != null)
+                    {
+                        _trayIcon.ShowBalloonTip(5000, title, text, icon);
                     }
                 }
                 catch

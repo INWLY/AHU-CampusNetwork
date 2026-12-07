@@ -244,6 +244,7 @@ struct MainView: View {
             statusHeroCard
             accountCard
             logCard
+            updateBannerSection
             footerBar
         }
         .padding(.horizontal, 18)
@@ -283,6 +284,13 @@ struct MainView: View {
         } message: {
             Text(updateConfirmMessage)
         }
+        .alert("紧急更新提示", isPresented: $model.showUrgentUpdatePrompt) {
+            Button("立即更新") {
+                model.performUpdateConfirmed()
+            }
+        } message: {
+            Text(urgentUpdateMessage)
+        }
         .alert("更新提示", isPresented: Binding(
             get: { model.updateOpenFallbackMessage != nil },
             set: { if !$0 { model.updateOpenFallbackMessage = nil; model.updateOpenFallbackUrl = nil } }
@@ -312,7 +320,20 @@ struct MainView: View {
                 : info.releaseNotes
             text += "\n\n更新说明：\n\(brief)"
         }
-        text += "\n\n是否立即自动下载并更新？（更新后将自动解除隔离并重启，账号与日志完全保留）"
+        text += "\n\n是否立即自动下载并更新？（更新后将自动解除隔离并重启，账号、日志与后台守护状态完全保留）"
+        return text
+    }
+
+    private var urgentUpdateMessage: String {
+        guard let info = model.availableUpdate else { return "" }
+        var text = "检测到紧急更新：\(info.tagName)（当前版本：v\(AppUpdater.currentVersion)）\n本版本包含重要修复，需要立即更新后继续使用。"
+        if !info.releaseNotes.isEmpty {
+            let brief = info.releaseNotes.count > 360
+                ? String(info.releaseNotes.prefix(360)) + "..."
+                : info.releaseNotes
+            text += "\n\n更新说明：\n\(brief)"
+        }
+        text += "\n\n点击「立即更新」自动下载并重启（账号、日志与后台守护状态完全保留）。"
         return text
     }
 
@@ -661,6 +682,63 @@ struct MainView: View {
             return Color(hex: 0xB45309)
         }
         return Color(hex: 0x334155)
+    }
+
+    // MARK: - 底部紧凑更新提示条（普通更新可选择暂不更新，紧急更新必须立即更新）
+    @ViewBuilder
+    private var updateBannerSection: some View {
+        if let info = model.availableUpdate, model.hasAvailableUpdate, (!model.updateBannerDismissed || info.isUrgent) {
+            let urgent = info.isUrgent
+            HStack(spacing: 8) {
+                Text(urgent ? "紧急更新" : "新版本")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(urgent ? Color(hex: 0xDC2626) : Color(hex: 0x1D4ED8))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(urgent ? Color(hex: 0xFEE2E2) : Color(hex: 0xDBEAFE)))
+
+                Text(urgent
+                     ? "发现紧急版本 \(info.tagName)，必须立即更新"
+                     : "发现新版本 \(info.tagName)（当前 v\(AppUpdater.currentVersion)）")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(urgent ? Color(hex: 0x991B1B) : Color(hex: 0x1E3A8A))
+                    .lineLimit(1)
+
+                Spacer()
+
+                if !urgent {
+                    Button(action: { model.dismissUpdateBanner() }) {
+                        Text("暂不更新")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(Color(hex: 0x475569))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(.white))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(hex: 0xCBD5E1), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.isBusyUpdate)
+                }
+
+                Button(action: { model.performUpdateConfirmed() }) {
+                    Text(model.isBusyUpdate
+                         ? (model.updateDownloadPercent.map { "下载中 \($0)%" } ?? "更新中...")
+                         : "立即更新")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(urgent ? Color(hex: 0xDC2626) : Color(hex: 0x2563EB)))
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isBusyUpdate)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(urgent ? Color(hex: 0xFEF2F2) : Color(hex: 0xEFF6FF)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(urgent ? Color(hex: 0xFCA5A5) : Color(hex: 0x93C5FD), lineWidth: 1))
+            .help(info.releaseNotes.isEmpty ? "点击右侧立即更新至 \(info.tagName)" : info.releaseNotes)
+        }
     }
 
     // MARK: - 底部栏（左下角 ⓘ + 检查更新图标 + 右下角 彻底退出）

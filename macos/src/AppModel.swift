@@ -29,6 +29,9 @@ final class AppModel: ObservableObject {
     @Published var hasAvailableUpdate: Bool = false
     @Published var availableUpdate: UpdateCheckResult? = nil
     @Published var updateStatusHint: String? = nil
+    @Published var updateBannerDismissed: Bool = false
+    @Published var showUrgentUpdatePrompt: Bool = false
+    @Published var updateDownloadPercent: Int? = nil
 
     @Published var username: String = ""
     @Published var password: String = ""
@@ -48,6 +51,12 @@ final class AppModel: ObservableObject {
 
     var onTrayStateChanged: (() -> Void)?
     var onRequestQuit: (() -> Void)?
+    var onRequestShowWindow: (() -> Void)?
+
+    private var notifiedUpdateTag: String = ""
+    private var lastUpdateCheckDate: Date = .distantPast
+    private var isSilentUpdateRunning: Bool = false
+    private var periodicUpdateTimer: DispatchSourceTimer?
 
     private var lastKnownIp: String = ""
     private var lastCheckTime: Date?
@@ -76,6 +85,7 @@ final class AppModel: ObservableObject {
     }
 
     deinit {
+        periodicUpdateTimer?.cancel()
         pathMonitor?.cancel()
     }
 
@@ -136,6 +146,9 @@ final class AppModel: ObservableObject {
         if isWindowVisible != visible {
             isWindowVisible = visible
         }
+        if visible && Date().timeIntervalSince(lastUpdateCheckDate) >= 1800 {
+            runSilentUpdateCheck(delaySeconds: 0.3)
+        }
     }
 
     private func isWindowVisibleNow() -> Bool {
@@ -189,6 +202,9 @@ final class AppModel: ObservableObject {
     }
 
     func onAppLaunched(startInTray: Bool) {
+        startPeriodicUpdateTimer()
+        let resumeMonitor = AppStorage.consumeResumeMonitorAfterUpdate()
+
         if startInTray {
             if AppStorage.loadCredential() != nil {
                 setWindowVisible(false)
@@ -196,24 +212,98 @@ final class AppModel: ObservableObject {
             } else {
                 appendLog("开机自启已运行，但尚未配置账号，请先保存账号。")
             }
+            // 静默菜单栏模式也自动检查更新（延迟 5 秒等校园网重连就绪）
+            runSilentUpdateCheck(delaySeconds: 5.0)
         } else {
-            runInitialProbe()
-            runSilentUpdateCheck()
+            if resumeMonitor && AppStorage.loadCredential() != nil {
+                appendLog("更新完成（当前 v\(AppUpdater.currentVersion)），已自动恢复后台守护。")
+                startMonitoring()
+                runSilentUpdateCheck(delaySeconds: 3.0)
+            } else {
+                runInitialProbe()
+                runSilentUpdateCheck(delaySeconds: 0.8)
+            }
         }
     }
 
-    func runSilentUpdateCheck() {
+    private func startPeriodicUpdateTimer() {
+        guard periodicUpdateTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 7200, repeating: 7200)
+        timer.setEventHandler { [weak self] in
+            self?.runSilentUpdateCheck(delaySeconds: 0)
+        }
+        timer.resume()
+        periodicUpdateTimer = timer
+    }
+
+    func runSilentUpdateCheck(delaySeconds: Double = 0) {
+        monitorLock.lock()
+        if isSilentUpdateRunning {
+            monitorLock.unlock()
+            return
+        }
+        isSilentUpdateRunning = true
+        monitorLock.unlock()
+
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            defer {
+                if let self = self {
+                    self.monitorLock.lock()
+                    self.isSilentUpdateRunning = false
+                    self.monitorLock.unlock()
+                }
+            }
+            if delaySeconds > 0 {
+                Thread.sleep(forTimeInterval: delaySeconds)
+            }
             autoreleasepool {
                 let info = AppUpdater.checkForUpdate()
-                guard info.success && info.hasUpdate else { return }
+                guard info.success else { return }
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    self.availableUpdate = info
-                    self.hasAvailableUpdate = true
+                    self.lastUpdateCheckDate = Date()
+                    if info.hasUpdate {
+                        self.applyDetectedUpdate(info, fromManualCheck: false)
+                    }
                 }
             }
         }
+    }
+
+    private func applyDetectedUpdate(_ info: UpdateCheckResult, fromManualCheck: Bool) {
+        let isNewTag = notifiedUpdateTag.caseInsensitiveCompare(info.tagName) != .orderedSame
+        availableUpdate = info
+        hasAvailableUpdate = true
+
+        if isNewTag {
+            notifiedUpdateTag = info.tagName
+            updateBannerDismissed = false
+            if !fromManualCheck {
+                appendLog("\(info.isUrgent ? "发现紧急更新" : "发现新版本") \(info.tagName)（当前 v\(AppUpdater.currentVersion)）。")
+                if info.isUrgent {
+                    DesktopNotifier.send(
+                        title: "紧急更新提醒 \(info.tagName)",
+                        body: "发现重要/紧急更新，请立即更新以确保校园网功能正常！"
+                    )
+                } else {
+                    DesktopNotifier.send(
+                        title: "发现新版本 \(info.tagName)",
+                        body: "可在窗口下方点击「立即更新」一键升级，或选择「暂不更新」。"
+                    )
+                }
+            }
+        }
+
+        if info.isUrgent && !fromManualCheck && !isBusyUpdate {
+            onRequestShowWindow?()
+            showUrgentUpdatePrompt = true
+        }
+    }
+
+    func dismissUpdateBanner() {
+        guard availableUpdate?.isUrgent != true else { return }
+        updateBannerDismissed = true
     }
 
     func checkForUpdatesManually() {
@@ -237,18 +327,24 @@ final class AppModel: ObservableObject {
                         return
                     }
 
+                    self.lastUpdateCheckDate = Date()
+
                     if !info.hasUpdate {
                         self.hasAvailableUpdate = false
                         self.availableUpdate = nil
+                        self.updateBannerDismissed = false
                         self.appendLog("当前已是最新版本（v\(AppUpdater.currentVersion)）。")
                         self.alertMessage = "当前已是最新版本（v\(AppUpdater.currentVersion)），无需更新。"
                         return
                     }
 
-                    self.availableUpdate = info
-                    self.hasAvailableUpdate = true
-                    self.appendLog("发现新版本 \(info.tagName)（当前 v\(AppUpdater.currentVersion)）。")
-                    self.showUpdateConfirm = true
+                    self.applyDetectedUpdate(info, fromManualCheck: true)
+                    self.appendLog("\(info.isUrgent ? "发现紧急更新" : "发现新版本") \(info.tagName)（当前 v\(AppUpdater.currentVersion)）。")
+                    if info.isUrgent {
+                        self.showUrgentUpdatePrompt = true
+                    } else {
+                        self.showUpdateConfirm = true
+                    }
                 }
             }
         }
@@ -257,6 +353,7 @@ final class AppModel: ObservableObject {
     func performUpdateConfirmed() {
         guard !isBusyUpdate, let info = availableUpdate else { return }
         isBusyUpdate = true
+        updateDownloadPercent = 0
         updateStatusHint = "正在下载更新 \(info.tagName)..."
         appendLog("正在下载新版本 \(info.tagName)，请稍候...")
 
@@ -265,11 +362,13 @@ final class AppModel: ObservableObject {
                 do {
                     try AppUpdater.downloadAndInstall(downloadUrl: info.downloadUrl) { pct in
                         DispatchQueue.main.async {
+                            self?.updateDownloadPercent = pct
                             self?.updateStatusHint = "正在下载更新 \(info.tagName) (\(pct)%)..."
                         }
                     }
                     DispatchQueue.main.async {
                         guard let self = self else { return }
+                        AppStorage.setResumeMonitorAfterUpdate(self.isMonitoring)
                         self.appendLog("下载完成，正在应用更新并自动重启...")
                         self.updateStatusHint = "正在替换程序并重启..."
                         self.onRequestQuit?()
@@ -277,7 +376,9 @@ final class AppModel: ObservableObject {
                 } catch {
                     DispatchQueue.main.async {
                         guard let self = self else { return }
+                        AppStorage.setResumeMonitorAfterUpdate(false)
                         self.isBusyUpdate = false
+                        self.updateDownloadPercent = nil
                         self.updateStatusHint = nil
                         let msg = error.localizedDescription
                         self.appendLog("自动更新失败：\(msg)")

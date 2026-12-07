@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private let startInTray: Bool
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
@@ -36,11 +37,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
+        if Bundle.main.bundlePath.hasSuffix(".app") {
+            UNUserNotificationCenter.current().delegate = self
+        }
+
         model.onTrayStateChanged = { [weak self] in
             self?.refreshMenuBarIconAndMenu()
         }
         model.onRequestQuit = { [weak self] in
             self?.exitCompletely()
+        }
+        model.onRequestShowWindow = { [weak self] in
+            self?.showMainWindow()
         }
 
         setupMenuBar()
@@ -279,4 +287,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func onToggleMonitor() { model.toggleMonitoring() }
     @objc private func onToggleAutostart() { model.setAutostart(!model.autostartEnabled) }
     @objc private func onQuitMenu() { exitCompletely() }
+
+    // MARK: - UNUserNotificationCenterDelegate（前台也展示桌面通知，点击通知弹出主窗口）
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            self?.showMainWindow()
+        }
+        completionHandler()
+    }
 }
