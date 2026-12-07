@@ -29,8 +29,8 @@ using WinForms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("AHU校园网自动登录助手")]
 [assembly: AssemblyDescription("AHU校园网 (172.16.253.3) 图形化自动认证与断线重连工具")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace CampusWifiApp
 {
@@ -72,6 +72,344 @@ namespace CampusWifiApp
         public bool Success;
         public bool AlreadyOffline;
         public string Message;
+    }
+
+    internal sealed class UpdateCheckResult
+    {
+        public bool Success;
+        public bool HasUpdate;
+        public string CurrentVersion;
+        public string LatestVersion;
+        public string TagName;
+        public string DownloadUrl;
+        public string ReleasePageUrl;
+        public string ReleaseNotes;
+        public string Error;
+    }
+
+    internal static class AppUpdater
+    {
+        public const string CurrentVersion = "1.1.0";
+        public const string ReleasesLatestUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/latest";
+        private const string ReleasesApiUrl = "https://api.github.com/repos/INWLY/AHU-CampusNetwork/releases/latest";
+
+        public static void EnsureTls12()
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol =
+                    ServicePointManager.SecurityProtocol |
+                    (SecurityProtocolType)3072 | // TLS 1.2
+                    (SecurityProtocolType)768;   // TLS 1.1
+            }
+            catch
+            {
+            }
+        }
+
+        public static void CleanupResidualFiles()
+        {
+            try
+            {
+                string tmpExe = Path.Combine(AppPaths.ExeDir, "CampusNetwork.exe.update.tmp");
+                if (File.Exists(tmpExe)) File.Delete(tmpExe);
+            }
+            catch { }
+            try
+            {
+                string cmdFile = Path.Combine(AppPaths.StateDir, "apply-update.cmd");
+                if (File.Exists(cmdFile)) File.Delete(cmdFile);
+            }
+            catch { }
+        }
+
+        public static int CompareVersions(string a, string b)
+        {
+            int[] pa = ParseVersionParts(a);
+            int[] pb = ParseVersionParts(b);
+            int len = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < len; i++)
+            {
+                int va = i < pa.Length ? pa[i] : 0;
+                int vb = i < pb.Length ? pb[i] : 0;
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            return 0;
+        }
+
+        private static int[] ParseVersionParts(string ver)
+        {
+            if (string.IsNullOrWhiteSpace(ver)) return new int[] { 0 };
+            string clean = ver.Trim().TrimStart('v', 'V');
+            int dash = clean.IndexOf('-');
+            if (dash > 0) clean = clean.Substring(0, dash);
+            string[] segs = clean.Split('.');
+            int[] nums = new int[segs.Length];
+            for (int i = 0; i < segs.Length; i++)
+            {
+                int v;
+                int.TryParse(segs[i], out v);
+                nums[i] = v;
+            }
+            return nums;
+        }
+
+        public static UpdateCheckResult CheckForUpdate()
+        {
+            EnsureTls12();
+            UpdateCheckResult res = new UpdateCheckResult
+            {
+                CurrentVersion = CurrentVersion,
+                ReleasePageUrl = ReleasesLatestUrl
+            };
+
+            string tag = "";
+            string downloadUrl = "";
+            string notes = "";
+
+            // 1. 优先通过 /releases/latest 的 302 Location 获取最新版本号（不受 GitHub API 每小时 60 次限流影响）
+            try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(ReleasesLatestUrl);
+                req.Method = "GET";
+                req.AllowAutoRedirect = false;
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
+                HttpWebResponse resp = null;
+                try { resp = (HttpWebResponse)req.GetResponse(); }
+                catch (WebException wex) { resp = wex.Response as HttpWebResponse; }
+
+                if (resp != null)
+                {
+                    try
+                    {
+                        string loc = resp.Headers["Location"] ?? "";
+                        Match m = Regex.Match(loc, @"/releases/tag/([^/?#]+)", RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            tag = Uri.UnescapeDataString(m.Groups[1].Value.Trim());
+                            res.ReleasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/" + tag;
+                            downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/" + tag + "/CampusNetwork.exe";
+                        }
+                    }
+                    finally
+                    {
+                        try { resp.Close(); } catch { }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            // 2. 补充请求 GitHub API（未限流时获取精确 .exe 资产地址与更新日志；限流时自动忽略）
+            try
+            {
+                HttpWebRequest apiReq = (HttpWebRequest)WebRequest.Create(ReleasesApiUrl);
+                apiReq.Method = "GET";
+                apiReq.Timeout = string.IsNullOrEmpty(tag) ? 7000 : 3000;
+                apiReq.ReadWriteTimeout = 5000;
+                apiReq.Accept = "application/vnd.github+json";
+                apiReq.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
+                using (HttpWebResponse apiResp = (HttpWebResponse)apiReq.GetResponse())
+                using (Stream st = apiResp.GetResponseStream())
+                using (StreamReader sr = new StreamReader(st, Encoding.UTF8))
+                {
+                    string json = sr.ReadToEnd();
+                    Match mTag = Regex.Match(json, @"""tag_name""\s*:\s*""([^""]+)""");
+                    if (mTag.Success && string.IsNullOrEmpty(tag))
+                    {
+                        tag = mTag.Groups[1].Value.Trim();
+                        res.ReleasePageUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/tag/" + tag;
+                    }
+                    Match mExe = Regex.Match(json, @"""browser_download_url""\s*:\s*""(https://[^""]+\.exe)""", RegexOptions.IgnoreCase);
+                    if (mExe.Success)
+                    {
+                        downloadUrl = mExe.Groups[1].Value.Replace("\\/", "/");
+                    }
+                    Match mBody = Regex.Match(json, @"""body""\s*:\s*""((?:\\.|[^""\\])*)""");
+                    if (mBody.Success)
+                    {
+                        notes = UnescapeJsonString(mBody.Groups[1].Value);
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (string.IsNullOrEmpty(tag))
+            {
+                res.Success = false;
+                res.Error = "无法连接到 GitHub 检查更新，请检查网络连接（或开启代理后重试）。";
+                return res;
+            }
+
+            string normalizedLatest = tag.TrimStart('v', 'V');
+            if (string.IsNullOrEmpty(downloadUrl))
+            {
+                downloadUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/download/" + tag + "/CampusNetwork.exe";
+            }
+
+            res.Success = true;
+            res.TagName = tag;
+            res.LatestVersion = normalizedLatest;
+            res.DownloadUrl = downloadUrl;
+            res.ReleaseNotes = notes;
+            res.HasUpdate = CompareVersions(CurrentVersion, normalizedLatest) < 0;
+            return res;
+        }
+
+        private static string UnescapeJsonString(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            StringBuilder sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (c == '\\' && i + 1 < raw.Length)
+                {
+                    char n = raw[++i];
+                    if (n == 'n') sb.Append('\n');
+                    else if (n == 'r') { }
+                    else if (n == 't') sb.Append('\t');
+                    else if (n == '"' || n == '\\' || n == '/') sb.Append(n);
+                    else if (n == 'u' && i + 4 < raw.Length)
+                    {
+                        int code;
+                        if (int.TryParse(raw.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                        {
+                            sb.Append((char)code);
+                            i += 4;
+                        }
+                    }
+                    else sb.Append(n);
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString().Trim();
+        }
+
+        public static string DownloadUpdateFile(string downloadUrl, Action<int> onPercent)
+        {
+            EnsureTls12();
+            string tmpPath = Path.Combine(AppPaths.ExeDir, "CampusNetwork.exe.update.tmp");
+            if (File.Exists(tmpPath))
+            {
+                try { File.Delete(tmpPath); } catch { }
+            }
+
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(downloadUrl);
+            req.Method = "GET";
+            req.AllowAutoRedirect = true;
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 30000;
+            req.UserAgent = "AHU-CampusNetwork/" + CurrentVersion;
+
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            {
+                if ((int)resp.StatusCode != 200)
+                {
+                    throw new InvalidOperationException("下载更新失败 (HTTP " + (int)resp.StatusCode + ")。");
+                }
+                long total = resp.ContentLength;
+                long received = 0;
+                int lastPct = -1;
+
+                using (Stream src = resp.GetResponseStream())
+                using (FileStream dst = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    byte[] buf = new byte[16384];
+                    int read;
+                    while ((read = src.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        dst.Write(buf, 0, read);
+                        received += read;
+                        if (total > 0 && onPercent != null)
+                        {
+                            int pct = (int)Math.Min(100, (received * 100L) / total);
+                            if (pct != lastPct)
+                            {
+                                lastPct = pct;
+                                onPercent(pct);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 校验是否为合法 Windows PE 可执行文件（防止误下到错误网页覆盖主程序）
+            FileInfo fi = new FileInfo(tmpPath);
+            if (!fi.Exists || fi.Length < 50 * 1024)
+            {
+                try { File.Delete(tmpPath); } catch { }
+                throw new InvalidOperationException("下载的安装包不完整，已取消替换。");
+            }
+            byte[] magic = new byte[2];
+            using (FileStream fs = new FileStream(tmpPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                fs.Read(magic, 0, 2);
+            }
+            if (magic[0] != 0x4D || magic[1] != 0x5A)
+            {
+                try { File.Delete(tmpPath); } catch { }
+                throw new InvalidOperationException("下载的文件不是有效的 Windows 程序，已取消替换。");
+            }
+
+            return tmpPath;
+        }
+
+        public static void LaunchReplaceAndRestart(string newExePath)
+        {
+            AppPaths.EnsureStateDir();
+            string scriptPath = Path.Combine(AppPaths.StateDir, "apply-update.cmd");
+            int pid = Process.GetCurrentProcess().Id;
+            string currentExe = AppPaths.ExePath;
+
+            string script =
+                "@echo off\r\n" +
+                "chcp 65001 >nul\r\n" +
+                "set \"PID=%~1\"\r\n" +
+                "set \"SRC=%~2\"\r\n" +
+                "set \"DST=%~3\"\r\n" +
+                "set /a COUNT=0\r\n" +
+                ":waitloop\r\n" +
+                "tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul\r\n" +
+                "if not errorlevel 1 (\r\n" +
+                "  set /a COUNT+=1\r\n" +
+                "  if %COUNT% LSS 40 (\r\n" +
+                "    ping -n 1 -w 300 127.0.0.1 >nul\r\n" +
+                "    goto waitloop\r\n" +
+                "  )\r\n" +
+                ")\r\n" +
+                "set /a RETRY=0\r\n" +
+                ":moveloop\r\n" +
+                "move /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n" +
+                "if errorlevel 1 (\r\n" +
+                "  set /a RETRY+=1\r\n" +
+                "  if %RETRY% LSS 20 (\r\n" +
+                "    ping -n 1 -w 300 127.0.0.1 >nul\r\n" +
+                "    goto moveloop\r\n" +
+                "  )\r\n" +
+                "  exit /b 1\r\n" +
+                ")\r\n" +
+                "start \"\" \"%DST%\"\r\n" +
+                "del /F /Q \"%~f0\" >nul 2>&1\r\n";
+
+            File.WriteAllText(scriptPath, script, new UTF8Encoding(false));
+
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            psi.Arguments = "/c \"\"" + scriptPath + "\" " + pid + " \"" + newExePath + "\" \"" + currentExe + "\"\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            Process.Start(psi);
+        }
     }
 
     internal static class AppPaths
@@ -1455,6 +1793,8 @@ namespace CampusWifiApp
         private readonly ScrollViewer _logScroll;
         private readonly StackPanel _logPanel;
         private readonly Button _btnAbout;
+        private readonly Button _btnCheckUpdate;
+        private readonly System.Windows.Shapes.Ellipse _updateDot;
         private readonly Popup _aboutPopup;
         private readonly TextBlock _txtGithubLink;
         private readonly TextBlock _txtHomeLink;
@@ -1503,6 +1843,7 @@ namespace CampusWifiApp
         private bool _isMonitoring;
         private bool _isBusyCheck;
         private bool _isBusyLogout;
+        private bool _isBusyUpdate;
         private bool _isExiting;
         private bool _suppressAutostartEvent;
         private bool _suppressPwdSync;
@@ -1716,6 +2057,44 @@ namespace CampusWifiApp
       </Setter>
     </Style>
 
+    <Style x:Key='UpdateIconButton' TargetType='Button'>
+      <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
+      <Setter Property='Width' Value='28'/>
+      <Setter Property='Height' Value='28'/>
+      <Setter Property='Background' Value='#FFFFFF'/>
+      <Setter Property='BorderBrush' Value='#DCE3EE'/>
+      <Setter Property='BorderThickness' Value='1'/>
+      <Setter Property='Cursor' Value='Hand'/>
+      <Setter Property='ToolTip' Value='检查更新 (v1.1.0)'/>
+      <Setter Property='Template'>
+        <Setter.Value>
+          <ControlTemplate TargetType='Button'>
+            <Border x:Name='bd' Width='28' Height='28' Background='{TemplateBinding Background}' BorderBrush='{TemplateBinding BorderBrush}' BorderThickness='{TemplateBinding BorderThickness}' CornerRadius='14'>
+              <Canvas Width='14' Height='14' HorizontalAlignment='Center' VerticalAlignment='Center'>
+                <Path x:Name='icArc' Data='M 11.4,6.4 A 4.6,4.6 0 1 1 10.2,3.4' Stroke='#64748B' StrokeThickness='1.35' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
+                <Path x:Name='icArrow' Data='M 10.7,1.6 L 10.6,4.2 L 8.0,4.0' Stroke='#64748B' StrokeThickness='1.35' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round'/>
+              </Canvas>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property='IsMouseOver' Value='True'>
+                <Setter TargetName='bd' Property='Background' Value='#EFF6FF'/>
+                <Setter TargetName='bd' Property='BorderBrush' Value='#93C5FD'/>
+                <Setter TargetName='icArc' Property='Stroke' Value='#2563EB'/>
+                <Setter TargetName='icArrow' Property='Stroke' Value='#2563EB'/>
+              </Trigger>
+              <Trigger Property='IsPressed' Value='True'>
+                <Setter TargetName='bd' Property='Background' Value='#DBEAFE'/>
+                <Setter TargetName='bd' Property='BorderBrush' Value='#60A5FA'/>
+              </Trigger>
+              <Trigger Property='IsEnabled' Value='False'>
+                <Setter TargetName='bd' Property='Opacity' Value='0.55'/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key='ToggleSwitch' TargetType='CheckBox'>
       <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
       <Setter Property='Cursor' Value='Hand'/>
@@ -1921,43 +2300,49 @@ namespace CampusWifiApp
 
     <!-- Footer -->
     <DockPanel Grid.Row='4' Margin='2,12,2,0'>
-      <Grid DockPanel.Dock='Left'>
-        <Button x:Name='BtnAbout' Style='{StaticResource InfoIconButton}'/>
-        <Popup x:Name='AboutPopup'
-               PlacementTarget='{Binding ElementName=BtnAbout}'
-               Placement='Top'
-               HorizontalOffset='-2'
-               VerticalOffset='-8'
-               StaysOpen='False'
-               AllowsTransparency='True'
-               PopupAnimation='Fade'>
-          <Border Margin='6' Background='#FFFFFF' BorderBrush='#CBD5E1' BorderThickness='1' CornerRadius='11' Padding='14,11' Width='288'>
-            <Border.Effect>
-              <DropShadowEffect Color='#0F172A' BlurRadius='14' ShadowDepth='3' Opacity='0.14'/>
-            </Border.Effect>
-            <StackPanel>
-              <DockPanel Margin='0,0,0,8'>
-                <TextBlock Text='开发者信息' FontSize='12.5' FontWeight='Bold' Foreground='#0F172A' VerticalAlignment='Center'/>
-                <TextBlock DockPanel.Dock='Right' Text='INWLY' FontSize='11.5' FontWeight='SemiBold' Foreground='#2563EB' HorizontalAlignment='Right' VerticalAlignment='Center'/>
-              </DockPanel>
-              <Border Height='1' Background='#F1F5F9' Margin='0,0,0,8'/>
-              <DockPanel Margin='0,0,0,7'>
-                <TextBlock Text='GitHub' Width='78' FontSize='12' Foreground='#64748B' VerticalAlignment='Center'/>
-                <TextBlock x:Name='TxtGithubLink' Text='https://github.com/INWLY' FontSize='12' Foreground='#2563EB' TextDecorations='Underline' Cursor='Hand' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>
-              </DockPanel>
-              <DockPanel Margin='0,0,0,7'>
-                <TextBlock Text='HomePage' Width='78' FontSize='12' Foreground='#64748B' VerticalAlignment='Center'/>
-                <TextBlock x:Name='TxtHomeLink' Text='https://inwly.github.io/' FontSize='12' Foreground='#2563EB' TextDecorations='Underline' Cursor='Hand' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>
-              </DockPanel>
-              <DockPanel>
-                <TextBlock Text='微信' Width='78' FontSize='12' Foreground='#64748B' VerticalAlignment='Center'/>
-                <Button x:Name='BtnCopyWechat' DockPanel.Dock='Right' Style='{StaticResource SecondaryButton}' Content='复制' Padding='8,2' FontSize='11'/>
-                <TextBlock Text='INWLY_02' FontSize='12' FontWeight='SemiBold' FontFamily='Consolas, Microsoft YaHei UI' Foreground='#0F172A' VerticalAlignment='Center'/>
-              </DockPanel>
-            </StackPanel>
-          </Border>
-        </Popup>
-      </Grid>
+      <StackPanel DockPanel.Dock='Left' Orientation='Horizontal' VerticalAlignment='Center'>
+        <Grid>
+          <Button x:Name='BtnAbout' Style='{StaticResource InfoIconButton}'/>
+          <Popup x:Name='AboutPopup'
+                 PlacementTarget='{Binding ElementName=BtnAbout}'
+                 Placement='Top'
+                 HorizontalOffset='-2'
+                 VerticalOffset='-8'
+                 StaysOpen='False'
+                 AllowsTransparency='True'
+                 PopupAnimation='Fade'>
+            <Border Margin='6' Background='#FFFFFF' BorderBrush='#CBD5E1' BorderThickness='1' CornerRadius='11' Padding='14,11' Width='288'>
+              <Border.Effect>
+                <DropShadowEffect Color='#0F172A' BlurRadius='14' ShadowDepth='3' Opacity='0.14'/>
+              </Border.Effect>
+              <StackPanel>
+                <DockPanel Margin='0,0,0,8'>
+                  <TextBlock Text='开发者信息' FontSize='12.5' FontWeight='Bold' Foreground='#0F172A' VerticalAlignment='Center'/>
+                  <TextBlock DockPanel.Dock='Right' Text='INWLY · v1.1.0' FontSize='11.5' FontWeight='SemiBold' Foreground='#2563EB' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+                </DockPanel>
+                <Border Height='1' Background='#F1F5F9' Margin='0,0,0,8'/>
+                <DockPanel Margin='0,0,0,7'>
+                  <TextBlock Text='GitHub' Width='78' FontSize='12' Foreground='#64748B' VerticalAlignment='Center'/>
+                  <TextBlock x:Name='TxtGithubLink' Text='https://github.com/INWLY' FontSize='12' Foreground='#2563EB' TextDecorations='Underline' Cursor='Hand' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>
+                </DockPanel>
+                <DockPanel Margin='0,0,0,7'>
+                  <TextBlock Text='HomePage' Width='78' FontSize='12' Foreground='#64748B' VerticalAlignment='Center'/>
+                  <TextBlock x:Name='TxtHomeLink' Text='https://inwly.github.io/' FontSize='12' Foreground='#2563EB' TextDecorations='Underline' Cursor='Hand' VerticalAlignment='Center' TextTrimming='CharacterEllipsis'/>
+                </DockPanel>
+                <DockPanel>
+                  <TextBlock Text='微信' Width='78' FontSize='12' Foreground='#64748B' VerticalAlignment='Center'/>
+                  <Button x:Name='BtnCopyWechat' DockPanel.Dock='Right' Style='{StaticResource SecondaryButton}' Content='复制' Padding='8,2' FontSize='11'/>
+                  <TextBlock Text='INWLY_02' FontSize='12' FontWeight='SemiBold' FontFamily='Consolas, Microsoft YaHei UI' Foreground='#0F172A' VerticalAlignment='Center'/>
+                </DockPanel>
+              </StackPanel>
+            </Border>
+          </Popup>
+        </Grid>
+        <Grid Margin='6,0,0,0'>
+          <Button x:Name='BtnCheckUpdate' Style='{StaticResource UpdateIconButton}'/>
+          <Ellipse x:Name='UpdateDot' Width='7' Height='7' Fill='#EF4444' Stroke='#FFFFFF' StrokeThickness='1.2' HorizontalAlignment='Right' VerticalAlignment='Top' Margin='0,1,1,0' IsHitTestVisible='False' Visibility='Collapsed'/>
+        </Grid>
+      </StackPanel>
       <Button x:Name='BtnExit' DockPanel.Dock='Right' Style='{StaticResource ExitPillButton}' Content='彻底退出'/>
       <TextBlock x:Name='LblFooterHint' Text='关闭窗口将最小化到托盘，点右侧按钮彻底退出' FontSize='11.5' Foreground='#94A3B8' VerticalAlignment='Center' HorizontalAlignment='Center' TextTrimming='CharacterEllipsis' Margin='8,0'/>
     </DockPanel>
@@ -2007,6 +2392,8 @@ namespace CampusWifiApp
             _logScroll = (ScrollViewer)_window.FindName("LogScroll");
             _logPanel = (StackPanel)_window.FindName("LogPanel");
             _btnAbout = (Button)_window.FindName("BtnAbout");
+            _btnCheckUpdate = (Button)_window.FindName("BtnCheckUpdate");
+            _updateDot = (System.Windows.Shapes.Ellipse)_window.FindName("UpdateDot");
             _aboutPopup = (Popup)_window.FindName("AboutPopup");
             _txtGithubLink = (TextBlock)_window.FindName("TxtGithubLink");
             _txtHomeLink = (TextBlock)_window.FindName("TxtHomeLink");
@@ -2096,6 +2483,7 @@ namespace CampusWifiApp
                 _btnCopyWechat.Content = "复制";
                 _aboutPopup.IsOpen = !_aboutPopup.IsOpen;
             };
+            _btnCheckUpdate.Click += delegate { OnCheckUpdateClicked(); };
             _txtGithubLink.MouseLeftButtonUp += delegate
             {
                 try { Process.Start(new ProcessStartInfo("https://github.com/INWLY") { UseShellExecute = true }); } catch { }
@@ -2266,6 +2654,137 @@ namespace CampusWifiApp
                 ScrollLogToBottom();
                 // Run a fast non-blocking initial probe so user immediately sees real network status
                 RunInitialProbeAsync();
+                RunSilentUpdateCheckAsync();
+            }
+        }
+
+        private void RunSilentUpdateCheckAsync()
+        {
+            Task.Run(delegate
+            {
+                AppUpdater.CleanupResidualFiles();
+                UpdateCheckResult info = AppUpdater.CheckForUpdate();
+                if (info != null && info.Success && info.HasUpdate)
+                {
+                    _window.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        _updateDot.Visibility = Visibility.Visible;
+                        _btnCheckUpdate.ToolTip = "发现新版本 " + info.TagName + "，点击更新";
+                    }));
+                }
+            });
+        }
+
+        private async void OnCheckUpdateClicked()
+        {
+            if (_isBusyUpdate) return;
+            _isBusyUpdate = true;
+            _btnCheckUpdate.IsEnabled = false;
+            _btnCheckUpdate.ToolTip = "正在检查更新...";
+            LogUi("正在检查新版本（当前 v" + AppUpdater.CurrentVersion + "）...");
+
+            UpdateCheckResult info = null;
+            await Task.Run(delegate { info = AppUpdater.CheckForUpdate(); });
+
+            if (info == null || !info.Success)
+            {
+                _isBusyUpdate = false;
+                _btnCheckUpdate.IsEnabled = true;
+                _btnCheckUpdate.ToolTip = "检查更新 (v" + AppUpdater.CurrentVersion + ")";
+                string err = (info != null && !string.IsNullOrEmpty(info.Error)) ? info.Error : "检查更新失败，请稍后重试。";
+                LogUi("检查更新失败：" + err);
+                if (MessageBox.Show(_window, err + "\n\n是否用浏览器打开 GitHub Releases 页面手动查看？",
+                        "检查更新", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                {
+                    try { Process.Start(new ProcessStartInfo(AppUpdater.ReleasesLatestUrl) { UseShellExecute = true }); } catch { }
+                }
+                return;
+            }
+
+            if (!info.HasUpdate)
+            {
+                _isBusyUpdate = false;
+                _btnCheckUpdate.IsEnabled = true;
+                _updateDot.Visibility = Visibility.Collapsed;
+                _btnCheckUpdate.ToolTip = "检查更新 (v" + AppUpdater.CurrentVersion + ")";
+                LogUi("当前已是最新版本（v" + AppUpdater.CurrentVersion + "）。");
+                MessageBox.Show(_window, "当前已是最新版本（v" + AppUpdater.CurrentVersion + "），无需更新。",
+                    "检查更新", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            _updateDot.Visibility = Visibility.Visible;
+            _btnCheckUpdate.ToolTip = "发现新版本 " + info.TagName + "，点击更新";
+            LogUi("发现新版本 " + info.TagName + "（当前 v" + AppUpdater.CurrentVersion + "）。");
+
+            string prompt = "发现新版本：" + info.TagName + "（当前版本：v" + AppUpdater.CurrentVersion + "）";
+            if (!string.IsNullOrEmpty(info.ReleaseNotes))
+            {
+                string brief = info.ReleaseNotes.Length > 360 ? (info.ReleaseNotes.Substring(0, 360) + "...") : info.ReleaseNotes;
+                prompt += "\n\n更新说明：\n" + brief;
+            }
+            prompt += "\n\n是否立即自动下载并更新？\n（更新完成后将自动重启，账号与日志完全保留）";
+
+            if (MessageBox.Show(_window, prompt, "发现新版本", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            {
+                _isBusyUpdate = false;
+                _btnCheckUpdate.IsEnabled = true;
+                return;
+            }
+
+            LogUi("正在下载新版本 " + info.TagName + "，请稍候...");
+            _lblFooterHint.Text = "正在下载更新 " + info.TagName + "...";
+
+            string downloadedPath = null;
+            string downloadErr = null;
+            await Task.Run(delegate
+            {
+                try
+                {
+                    downloadedPath = AppUpdater.DownloadUpdateFile(info.DownloadUrl, delegate(int pct)
+                    {
+                        _window.Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _lblFooterHint.Text = "正在下载更新 " + info.TagName + " (" + pct + "%)...";
+                        }));
+                    });
+                }
+                catch (Exception ex)
+                {
+                    downloadErr = ex.Message;
+                }
+            });
+
+            if (string.IsNullOrEmpty(downloadedPath))
+            {
+                _isBusyUpdate = false;
+                _btnCheckUpdate.IsEnabled = true;
+                _lblFooterHint.Text = _isMonitoring ? "守护运行中：关闭窗口将最小化到托盘继续运行" : "关闭窗口将最小化到托盘，点右侧按钮彻底退出";
+                LogUi("下载更新失败：" + (downloadErr ?? "网络异常"));
+                if (MessageBox.Show(_window, "自动下载失败：" + (downloadErr ?? "无法连接 GitHub 下载服务器") +
+                        "\n\n是否用浏览器打开 Releases 页面手动下载？",
+                        "更新失败", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                {
+                    try { Process.Start(new ProcessStartInfo(info.ReleasePageUrl) { UseShellExecute = true }); } catch { }
+                }
+                return;
+            }
+
+            try
+            {
+                LogUi("下载完成，正在应用更新并自动重启...");
+                _lblFooterHint.Text = "正在替换程序并重启...";
+                AppUpdater.LaunchReplaceAndRestart(downloadedPath);
+                ExitApplication();
+            }
+            catch (Exception ex)
+            {
+                _isBusyUpdate = false;
+                _btnCheckUpdate.IsEnabled = true;
+                _lblFooterHint.Text = _isMonitoring ? "守护运行中：关闭窗口将最小化到托盘继续运行" : "关闭窗口将最小化到托盘，点右侧按钮彻底退出";
+                LogUi("应用更新失败：" + ex.Message);
+                MessageBox.Show(_window, "自动替换失败：" + ex.Message + "\n\n新版本已下载到：\n" + downloadedPath,
+                    "更新提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 

@@ -25,6 +25,10 @@ final class AppModel: ObservableObject {
     @Published var isMonitoring: Bool = false
     @Published var isBusyCheck: Bool = false
     @Published var isBusyLogout: Bool = false
+    @Published var isBusyUpdate: Bool = false
+    @Published var hasAvailableUpdate: Bool = false
+    @Published var availableUpdate: UpdateCheckResult? = nil
+    @Published var updateStatusHint: String? = nil
 
     @Published var username: String = ""
     @Published var password: String = ""
@@ -38,6 +42,9 @@ final class AppModel: ObservableObject {
 
     @Published var alertMessage: String?
     @Published var showLogoutConfirm: Bool = false
+    @Published var showUpdateConfirm: Bool = false
+    @Published var updateOpenFallbackUrl: String? = nil
+    @Published var updateOpenFallbackMessage: String? = nil
 
     var onTrayStateChanged: (() -> Void)?
     var onRequestQuit: (() -> Void)?
@@ -191,6 +198,94 @@ final class AppModel: ObservableObject {
             }
         } else {
             runInitialProbe()
+            runSilentUpdateCheck()
+        }
+    }
+
+    func runSilentUpdateCheck() {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            autoreleasepool {
+                let info = AppUpdater.checkForUpdate()
+                guard info.success && info.hasUpdate else { return }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.availableUpdate = info
+                    self.hasAvailableUpdate = true
+                }
+            }
+        }
+    }
+
+    func checkForUpdatesManually() {
+        guard !isBusyUpdate else { return }
+        isBusyUpdate = true
+        updateStatusHint = "正在检查更新..."
+        appendLog("正在检查新版本（当前 v\(AppUpdater.currentVersion)）...")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            autoreleasepool {
+                let info = AppUpdater.checkForUpdate()
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.isBusyUpdate = false
+                    self.updateStatusHint = nil
+
+                    if !info.success {
+                        self.appendLog("检查更新失败：\(info.error)")
+                        self.updateOpenFallbackUrl = info.releasePageUrl
+                        self.updateOpenFallbackMessage = "\(info.error)\n\n是否用浏览器打开 GitHub Releases 页面手动查看？"
+                        return
+                    }
+
+                    if !info.hasUpdate {
+                        self.hasAvailableUpdate = false
+                        self.availableUpdate = nil
+                        self.appendLog("当前已是最新版本（v\(AppUpdater.currentVersion)）。")
+                        self.alertMessage = "当前已是最新版本（v\(AppUpdater.currentVersion)），无需更新。"
+                        return
+                    }
+
+                    self.availableUpdate = info
+                    self.hasAvailableUpdate = true
+                    self.appendLog("发现新版本 \(info.tagName)（当前 v\(AppUpdater.currentVersion)）。")
+                    self.showUpdateConfirm = true
+                }
+            }
+        }
+    }
+
+    func performUpdateConfirmed() {
+        guard !isBusyUpdate, let info = availableUpdate else { return }
+        isBusyUpdate = true
+        updateStatusHint = "正在下载更新 \(info.tagName)..."
+        appendLog("正在下载新版本 \(info.tagName)，请稍候...")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            autoreleasepool {
+                do {
+                    try AppUpdater.downloadAndInstall(downloadUrl: info.downloadUrl) { pct in
+                        DispatchQueue.main.async {
+                            self?.updateStatusHint = "正在下载更新 \(info.tagName) (\(pct)%)..."
+                        }
+                    }
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        self.appendLog("下载完成，正在应用更新并自动重启...")
+                        self.updateStatusHint = "正在替换程序并重启..."
+                        self.onRequestQuit?()
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        self.isBusyUpdate = false
+                        self.updateStatusHint = nil
+                        let msg = error.localizedDescription
+                        self.appendLog("自动更新失败：\(msg)")
+                        self.updateOpenFallbackUrl = info.releasePageUrl
+                        self.updateOpenFallbackMessage = "自动更新失败：\(msg)\n\n是否用浏览器打开 Releases 页面手动下载？"
+                    }
+                }
+            }
         }
     }
 

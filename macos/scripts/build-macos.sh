@@ -14,6 +14,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 SOURCES=(
   "$SRC_DIR/PortalClient.swift"
   "$SRC_DIR/Storage.swift"
+  "$SRC_DIR/AppUpdater.swift"
   "$SRC_DIR/AppModel.swift"
   "$SRC_DIR/MainView.swift"
   "$SRC_DIR/AppDelegate.swift"

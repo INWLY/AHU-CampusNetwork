@@ -253,6 +253,45 @@ struct MainView: View {
                  ? "确定要将本台设备从校园网强制踢下线吗？注销前将自动停止后台守护，避免立即重连。"
                  : "确定要将本台设备从校园网强制踢下线吗？")
         }
+        .alert("发现新版本", isPresented: $model.showUpdateConfirm) {
+            Button("暂不更新", role: .cancel) {}
+            Button("立即更新") {
+                model.performUpdateConfirmed()
+            }
+        } message: {
+            Text(updateConfirmMessage)
+        }
+        .alert("更新提示", isPresented: Binding(
+            get: { model.updateOpenFallbackMessage != nil },
+            set: { if !$0 { model.updateOpenFallbackMessage = nil; model.updateOpenFallbackUrl = nil } }
+        )) {
+            Button("取消", role: .cancel) {
+                model.updateOpenFallbackMessage = nil
+                model.updateOpenFallbackUrl = nil
+            }
+            Button("打开 Releases 页面") {
+                if let urlStr = model.updateOpenFallbackUrl, let url = URL(string: urlStr) {
+                    NSWorkspace.shared.open(url)
+                }
+                model.updateOpenFallbackMessage = nil
+                model.updateOpenFallbackUrl = nil
+            }
+        } message: {
+            Text(model.updateOpenFallbackMessage ?? "")
+        }
+    }
+
+    private var updateConfirmMessage: String {
+        guard let info = model.availableUpdate else { return "" }
+        var text = "发现新版本：\(info.tagName)（当前版本：v\(AppUpdater.currentVersion)）"
+        if !info.releaseNotes.isEmpty {
+            let brief = info.releaseNotes.count > 360
+                ? String(info.releaseNotes.prefix(360)) + "..."
+                : info.releaseNotes
+            text += "\n\n更新说明：\n\(brief)"
+        }
+        text += "\n\n是否立即自动下载并更新？（更新后将自动解除隔离并重启，账号与日志完全保留）"
+        return text
     }
 
     private func syncAnimations(running: Bool) {
@@ -602,75 +641,100 @@ struct MainView: View {
         return Color(hex: 0x334155)
     }
 
-    // MARK: - 底部栏（左下角 ⓘ 图标 + 右下角 彻底退出）
+    // MARK: - 底部栏（左下角 ⓘ + 检查更新图标 + 右下角 彻底退出）
     private var footerBar: some View {
         HStack {
-            Button(action: {
-                copiedWechat = false
-                showAboutPopover.toggle()
-            }) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(Color(hex: 0x64748B))
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(.white))
-                    .overlay(Circle().stroke(Color(hex: 0xDCE3EE), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .help("开发者信息")
-            .popover(isPresented: $showAboutPopover, arrowEdge: .top) {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Text("开发者信息")
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundColor(Color(hex: 0x0F172A))
-                        Spacer()
-                        Text("INWLY")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(Color(hex: 0x2563EB))
-                    }
-                    Divider()
-                    HStack {
-                        Text("GitHub")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(hex: 0x64748B))
-                            .frame(width: 74, alignment: .leading)
-                        Link("https://github.com/INWLY", destination: URL(string: "https://github.com/INWLY")!)
-                            .font(.system(size: 12))
-                    }
-                    HStack {
-                        Text("HomePage")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(hex: 0x64748B))
-                            .frame(width: 74, alignment: .leading)
-                        Link("https://inwly.github.io/", destination: URL(string: "https://inwly.github.io/")!)
-                            .font(.system(size: 12))
-                    }
-                    HStack {
-                        Text("微信")
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(hex: 0x64748B))
-                            .frame(width: 74, alignment: .leading)
-                        Text("INWLY_02")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundColor(Color(hex: 0x0F172A))
-                        Spacer()
-                        Button(copiedWechat ? "已复制" : "复制") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString("INWLY_02", forType: .string)
-                            copiedWechat = true
+            HStack(spacing: 6) {
+                Button(action: {
+                    copiedWechat = false
+                    showAboutPopover.toggle()
+                }) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(Color(hex: 0x64748B))
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(.white))
+                        .overlay(Circle().stroke(Color(hex: 0xDCE3EE), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("开发者信息")
+                .popover(isPresented: $showAboutPopover, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack {
+                            Text("开发者信息")
+                                .font(.system(size: 12.5, weight: .bold))
+                                .foregroundColor(Color(hex: 0x0F172A))
+                            Spacer()
+                            Text("INWLY · v\(AppUpdater.currentVersion)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(Color(hex: 0x2563EB))
                         }
-                        .font(.system(size: 11))
-                        .controlSize(.small)
+                        Divider()
+                        HStack {
+                            Text("GitHub")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color(hex: 0x64748B))
+                                .frame(width: 74, alignment: .leading)
+                            Link("https://github.com/INWLY", destination: URL(string: "https://github.com/INWLY")!)
+                                .font(.system(size: 12))
+                        }
+                        HStack {
+                            Text("HomePage")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color(hex: 0x64748B))
+                                .frame(width: 74, alignment: .leading)
+                            Link("https://inwly.github.io/", destination: URL(string: "https://inwly.github.io/")!)
+                                .font(.system(size: 12))
+                        }
+                        HStack {
+                            Text("微信")
+                                .font(.system(size: 12))
+                                .foregroundColor(Color(hex: 0x64748B))
+                                .frame(width: 74, alignment: .leading)
+                            Text("INWLY_02")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundColor(Color(hex: 0x0F172A))
+                            Spacer()
+                            Button(copiedWechat ? "已复制" : "复制") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString("INWLY_02", forType: .string)
+                                copiedWechat = true
+                            }
+                            .font(.system(size: 11))
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(13)
+                    .frame(width: 288)
+                }
+
+                Button(action: { model.checkForUpdatesManually() }) {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(model.isBusyUpdate ? Color(hex: 0x94A3B8) : Color(hex: 0x64748B))
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(.white))
+                            .overlay(Circle().stroke(Color(hex: 0xDCE3EE), lineWidth: 1))
+                        if model.hasAvailableUpdate {
+                            Circle()
+                                .fill(Color(hex: 0xEF4444))
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().stroke(.white, lineWidth: 1.2))
+                                .offset(x: -1, y: 1)
+                        }
                     }
                 }
-                .padding(13)
-                .frame(width: 288)
+                .buttonStyle(.plain)
+                .disabled(model.isBusyUpdate)
+                .help(model.hasAvailableUpdate
+                      ? "发现新版本 \(model.availableUpdate?.tagName ?? "")，点击更新"
+                      : "检查更新 (v\(AppUpdater.currentVersion))")
             }
 
             Spacer()
 
-            Text(model.isMonitoring ? "守护运行中：关闭窗口将最小化到顶部菜单栏" : "关闭窗口将最小化到菜单栏，点右侧按钮彻底退出")
+            Text(model.updateStatusHint ?? (model.isMonitoring ? "守护运行中：关闭窗口将最小化到顶部菜单栏" : "关闭窗口将最小化到菜单栏，点右侧按钮彻底退出"))
                 .font(.system(size: 11.5))
                 .foregroundColor(Color(hex: 0x94A3B8))
                 .lineLimit(1)
