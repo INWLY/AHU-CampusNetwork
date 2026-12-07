@@ -20,7 +20,7 @@ enum AppUpdater {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
             return v
         }
-        return "1.1.0"
+        return "1.1.1"
     }
 
     private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {

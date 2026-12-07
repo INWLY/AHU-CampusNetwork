@@ -171,6 +171,10 @@ struct MainView: View {
     private var _glowBreath = State(initialValue: false)
     private var _pulseWave = State(initialValue: false)
 
+    init(model: AppModel) {
+        self._model = ObservedObject(wrappedValue: model)
+    }
+
     private var showAboutPopover: Bool {
         get { _showAboutPopover.wrappedValue }
         nonmutating set { _showAboutPopover.wrappedValue = newValue }

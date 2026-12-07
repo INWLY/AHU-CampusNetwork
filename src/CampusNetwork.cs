@@ -29,8 +29,8 @@ using WinForms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("AHU校园网自动登录助手")]
 [assembly: AssemblyDescription("AHU校园网 (172.16.253.3) 图形化自动认证与断线重连工具")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
 
 namespace CampusWifiApp
 {
@@ -89,7 +89,7 @@ namespace CampusWifiApp
 
     internal static class AppUpdater
     {
-        public const string CurrentVersion = "1.1.0";
+        public const string CurrentVersion = "1.1.1";
         public const string ReleasesLatestUrl = "https://github.com/INWLY/AHU-CampusNetwork/releases/latest";
         private const string ReleasesApiUrl = "https://api.github.com/repos/INWLY/AHU-CampusNetwork/releases/latest";
 
@@ -2065,7 +2065,7 @@ namespace CampusWifiApp
       <Setter Property='BorderBrush' Value='#DCE3EE'/>
       <Setter Property='BorderThickness' Value='1'/>
       <Setter Property='Cursor' Value='Hand'/>
-      <Setter Property='ToolTip' Value='检查更新 (v1.1.0)'/>
+      <Setter Property='ToolTip' Value='检查更新 (v1.1.1)'/>
       <Setter Property='Template'>
         <Setter.Value>
           <ControlTemplate TargetType='Button'>
@@ -2318,7 +2318,7 @@ namespace CampusWifiApp
               <StackPanel>
                 <DockPanel Margin='0,0,0,8'>
                   <TextBlock Text='开发者信息' FontSize='12.5' FontWeight='Bold' Foreground='#0F172A' VerticalAlignment='Center'/>
-                  <TextBlock DockPanel.Dock='Right' Text='INWLY · v1.1.0' FontSize='11.5' FontWeight='SemiBold' Foreground='#2563EB' HorizontalAlignment='Right' VerticalAlignment='Center'/>
+                  <TextBlock DockPanel.Dock='Right' Text='INWLY · v1.1.1' FontSize='11.5' FontWeight='SemiBold' Foreground='#2563EB' HorizontalAlignment='Right' VerticalAlignment='Center'/>
                 </DockPanel>
                 <Border Height='1' Background='#F1F5F9' Margin='0,0,0,8'/>
                 <DockPanel Margin='0,0,0,7'>

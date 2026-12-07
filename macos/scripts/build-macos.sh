@@ -52,9 +52,6 @@ rm -rf "$ICONSET_DIR"
 echo "Ad-hoc signing app bundle..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 
-echo "Packaging ZIP..."
-(cd "$DIST_DIR" && ditto -c -k --sequesterRsrc --keepParent "CampusNetwork.app" "CampusNetwork-macOS.zip")
-
 echo "Packaging DMG..."
 DMG_STAGING="$DIST_DIR/dmg-staging"
 mkdir -p "$DMG_STAGING"
